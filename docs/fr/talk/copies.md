@@ -119,17 +119,12 @@ suffit. `laravel migrate` crée alors la table, et `stream:consume` la tient à 
 ```rust
 // services/notifications/src/config/microservice.rs
 use common::iam::shadows::UserShadow;
-use laravel::config::{self, Env};
+use laravel::config::{Config, Env};
 use laravel_microservice::Microservice;
 
-#[config::section]
-fn microservice(env: &Env) -> Microservice {
-    let mut microservice = Microservice::from_env(env);
-
+pub fn microservice(config: &mut Config, _env: &Env) {
     // notifications garde la copie des utilisateurs d'iam
-    microservice.keep::<UserShadow>();
-
-    microservice
+    config.section_mut::<Microservice>().keep::<UserShadow>();
 }
 ```
 

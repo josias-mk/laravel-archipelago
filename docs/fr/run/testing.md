@@ -87,8 +87,8 @@ async fn only_a_user_with_the_permission_reads_the_metrics(app: Application) -> 
     create!(UserShadow { id: 42, name: "Ada", email: "ada@example.com", locale: "fr" }).await?;
     create!(UserShadow { id: 7, name: "Bob", email: "bob@example.com", locale: "en" }).await?;
 
-    let iam = rpc::fake();
-    iam.answer::<Grants>(grants);
+    let calls = rpc::fake().await;
+    calls.answer::<Grants>(grants);
 
     app.get("/api/v1/metrics")
         .header("x-identity", identity(&app, 42)?)
@@ -105,11 +105,11 @@ async fn only_a_user_with_the_permission_reads_the_metrics(app: Application) -> 
 
 #[laravel::test]
 async fn without_identity_iam_is_not_asked(app: Application) {
-    let iam = rpc::fake();
+    let calls = rpc::fake().await;
 
     app.get("/api/v1/metrics").await.assert_status(401);
 
-    iam.assert_nothing_sent();
+    calls.assert_nothing_sent();
 }
 ```
 
@@ -118,5 +118,40 @@ async fn without_identity_iam_is_not_asked(app: Application) {
 pub mod config;
 ```
 
-Le message est vérifié par ses règles comme en production. Un message sans réponse prévue fait
-échouer le test, avec son nom et son contenu : un appel oublié ne passe pas inaperçu.
+`rpc::fake()` remplace les autres services tant que `calls` existe : aucun appel ne part. Pour chaque
+message, `answer` donne la fonction qui joue l'appelé ; ce qu'elle rend devient le résultat de
+`rpc::send`, comme si `iam` avait répondu :
+
+```
+analytics, dans le test                         la fonction du test
+rpc::send(Grants { user_id: 42 })   ──────►   grants(&Grants { user_id: 42 })
+                                    ◄──────   Some(["analytics.signups.read"])
+```
+
+- Le message est vérifié par ses règles avant de partir : `Grants { user_id: 0 }` donne 422 et
+  la fonction n'est pas appelée.
+- Les intercepteurs voient l'appel au départ, comme en production.
+- Un message sans fonction prévue fait échouer le test, avec son nom et son contenu : un appel
+  oublié ne passe pas inaperçu.
+- `assert_sent`, `assert_not_sent`, `assert_sent_count` et `assert_nothing_sent` vérifient ce qui
+  a été envoyé ; `sent()` rend les appels envoyés, avec leurs en-têtes.
+- Une réponse gardée avec `.remember` va où `RPC_CACHE_CONNECTION` le dit. Mettez
+  `("RPC_CACHE_CONNECTION", "memory")` dans `src/testing.rs`, à côté de `CACHE_STORE` : chaque
+  test démarre sans réponse gardée, comme son cache.
+
+`answer` accepte aussi une réponse fixe, une suite de réponses données dans l'ordre, ou un service
+en panne :
+
+```rust
+// Ada perd son rôle : iam répond sa permission, puis plus rien
+calls.answer::<Grants>(
+    rpc::sequence()
+        .push(Some(vec!["analytics.signups.read".to_owned()]))
+        .push(Some(vec![])),
+);
+
+// iam en panne : rpc::send échoue avec Unavailable, comme quand iam ne répond pas
+calls.answer::<Grants>(rpc::unavailable());
+```
+
+Une suite épuisée fait échouer l'appel ; `when_empty(réponse)` donne la réponse à rendre ensuite.

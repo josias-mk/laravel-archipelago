@@ -9,7 +9,7 @@ Les réglages du cœur sont ici. Chaque transport a les siens sur sa page :
 |---|---|---|
 | `SERVICE_NAME` | obligatoire | nom du service |
 | `RPC_DRIVER` | `http` | pilote des appels |
-| `RPC_CACHE_CONNECTION` | `shared` | Redis des réponses gardées |
+| `RPC_CACHE_CONNECTION` | `shared` | Redis des réponses gardées ; `memory` pour les tests |
 | `RPC_CACHE_PREFIX` | vide | préfixe de leurs clés |
 | `EVENT_STREAM_DRIVER` | `memory` | pilote des événements |
 | `EVENT_STREAM_RELIABLE_PUBLISH` | `false` | permettre la marque `reliable_publish` |
@@ -30,28 +30,45 @@ Les réglages du cœur sont ici. Chaque transport a les siens sur sa page :
 
 ## Le fichier de configuration
 
-`Microservice::from_env` lit les variables ci-dessus et celles du transport, dont le flux `default`.
-Le fichier `src/config/microservice.rs` n'ajoute que ce qu'elles ne savent pas dire :
+Le fournisseur du paquet lit les variables ci-dessus et celles du transport, dont le flux `default`,
+dans la section `Microservice`. Le fichier `src/config/microservice.rs` n'ajoute que ce qu'elles ne
+savent pas dire :
 
 ```rust
 // services/analytics/src/config/microservice.rs
-use laravel::config::{self, Env};
+use laravel::config::{Config, Env};
 use laravel_microservice::Microservice;
 
-#[config::section]
-fn microservice(env: &Env) -> Microservice {
-    let mut microservice = Microservice::from_env(env);
-
+pub fn microservice(config: &mut Config, env: &Env) {
     // les services qu'analytics appelle
-    microservice.service("iam", env.require::<String>("IAM_HOST"));
-
-    microservice
+    config
+        .section_mut::<Microservice>()
+        .service("iam", env.require::<String>("IAM_HOST"));
 }
 ```
 
 ```rust
 // services/analytics/src/config/mod.rs, avec les autres fichiers de configuration
-mod microservice;
+pub mod microservice;
+```
+
+`configure()` le passe à `with_config`, qui s'exécute après le fournisseur du paquet :
+
+```rust
+// services/analytics/src/app.rs
+use laravel::Application;
+use laravel::foundation::ApplicationBuilder;
+use laravel_microservice::MicroserviceServiceProvider;
+
+use crate::config::microservice::microservice;
+
+pub fn configure() -> ApplicationBuilder {
+    Application::configure()
+        .with_providers(|providers| {
+            providers.add(MicroserviceServiceProvider);
+        })
+        .with_config(microservice)
+}
 ```
 
 | Méthode | Ce qu'elle déclare |

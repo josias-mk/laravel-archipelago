@@ -1,0 +1,22 @@
+[package]
+name = "laravel-microservice"
+description = "Independent services for Laravel Rust: signed calls, events, and read-only copies of another service's data."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+laravel-microservice-macros.workspace = true
+laravel-rust = { workspace = true, features = ["redis"] }
+inventory.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+uuid.workspace = true
+
+[dev-dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

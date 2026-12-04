@@ -1,0 +1,15 @@
+mod config;
+mod container;
+mod foundation;
+pub mod rpc;
+pub mod testing;
+
+pub use config::Microservice;
+pub use container::registrar::RegistrarExt;
+pub use foundation::provider::MicroserviceServiceProvider;
+pub use foundation::{Interceptors, WithInterceptors};
+
+#[doc(hidden)]
+pub mod __private {
+    pub use inventory;
+}

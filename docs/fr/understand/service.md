@@ -29,13 +29,17 @@ use laravel_microservice::MicroserviceServiceProvider;
 use laravel_microservice_rpc_http::RpcHttpServiceProvider;
 use laravel_microservice_stream_redis::StreamRedisServiceProvider;
 
+use crate::config::microservice::microservice;
+
 pub fn configure() -> ApplicationBuilder {
-    Application::configure().with_providers(|providers| {
-        providers.add(MicroserviceServiceProvider);
-        providers.add(RpcHttpServiceProvider);
-        providers.add(StreamRedisServiceProvider);
-        providers.add(FoundationServiceProvider);
-    })
+    Application::configure()
+        .with_providers(|providers| {
+            providers.add(MicroserviceServiceProvider);
+            providers.add(RpcHttpServiceProvider);
+            providers.add(StreamRedisServiceProvider);
+            providers.add(FoundationServiceProvider);
+        })
+        .with_config(microservice)
 }
 ```
 
@@ -44,31 +48,29 @@ pub fn configure() -> ApplicationBuilder {
 
 ## La configuration
 
-Le flux d'événements se règle dans le [`.env`](#l-environnement) ; ce que le `.env` ne sait pas dire
-va dans un fichier de configuration :
+Le fournisseur du paquet lit ses réglages dans le [`.env`](#l-environnement). Ce que le `.env` ne
+sait pas dire va dans un fichier de configuration, que `configure()` passe à `with_config`, comme le
+squelette de Laravel Rust passe ses routes à `with_routing` :
 
 ```rust
 // services/analytics/src/config/microservice.rs
 use common::iam::shadows::UserShadow;
-use laravel::config::{self, Env};
+use laravel::config::{Config, Env};
 use laravel_microservice::Microservice;
 
-#[config::section]
-fn microservice(env: &Env) -> Microservice {
-    let mut microservice = Microservice::from_env(env);
+pub fn microservice(config: &mut Config, env: &Env) {
+    let microservice = config.section_mut::<Microservice>();
 
     // les services qu'analytics appelle
     microservice.service("iam", env.require::<String>("IAM_HOST"));
     // l'utilisateur d'une demande est lu dans cette copie
     microservice.keep::<UserShadow>();
-
-    microservice
 }
 ```
 
 ```rust
 // services/analytics/src/config/mod.rs, avec les autres fichiers de configuration
-mod microservice;
+pub mod microservice;
 ```
 
 Seuls les services appelés ont besoin d'une adresse. `analytics` écoute les événements d'`iam` sans
