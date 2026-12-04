@@ -1,5 +1,7 @@
 mod answers;
+mod event;
 mod message;
+mod stream_handler;
 
 use proc_macro::TokenStream;
 
@@ -18,6 +20,24 @@ pub fn answers(args: TokenStream, input: TokenStream) -> TokenStream {
     let function = syn::parse_macro_input!(input as syn::ItemFn);
 
     answers::expand(args, function)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+#[proc_macro_derive(Event, attributes(event))]
+pub fn event(input: TokenStream) -> TokenStream {
+    let input = syn::parse_macro_input!(input as syn::DeriveInput);
+
+    event::expand(input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+#[proc_macro_attribute]
+pub fn stream_handler(args: TokenStream, input: TokenStream) -> TokenStream {
+    let function = syn::parse_macro_input!(input as syn::ItemFn);
+
+    stream_handler::expand(args.into(), function)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

@@ -16,6 +16,7 @@ serde_json.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
+laravel-rust = { workspace = true, features = ["database-sqlite"] }
 hex.workspace = true
 hmac.workspace = true
 serde.workspace = true

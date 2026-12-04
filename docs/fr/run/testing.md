@@ -42,18 +42,22 @@ use serde_json::json;
 
 #[laravel::test]
 async fn registering_announces_the_user(app: Application) {
-    let streams = streams::fake();
+    let streams = streams::fake().await;
 
     app.post("/api/v1/register")
         .json(json!({ "name": "Ada", "email": "ada@example.com", "password": "correct-horse" }))
         .await
         .assert_created();
 
-    streams.assert_emitted::<UserRegistered>(|event| event.id > 0);
+    streams.assert_emitted_where::<UserRegistered>(|event| event.id > 0);
 }
 ```
 
-Avec `fake()`, les événements restent en mémoire et rien ne part.
+Avec `fake()`, les événements restent en mémoire et rien ne part. Comme le fake de Laravel Rust,
+il les note à la validation de la transaction, et jamais si elle est annulée. Il vérifie avec
+`assert_emitted`, `assert_emitted_where`, `assert_emitted_times`, `assert_not_emitted`,
+`assert_not_emitted_where` et `assert_nothing_emitted` ; `emitted::<UserRegistered>()` rend les
+événements eux-mêmes, relus depuis leur JSON.
 
 ## Un appel à un autre service
 

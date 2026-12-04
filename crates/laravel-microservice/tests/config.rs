@@ -87,6 +87,23 @@ async fn analytics_does_not_start_with_an_unknown_rpc_driver() {
 }
 
 #[tokio::test]
+async fn notifications_does_not_start_with_an_unknown_stream_driver() {
+    let error = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([("SERVICE_NAME", "notifications"), ("EVENT_STREAM_DRIVER", "kafka")])
+        .with_providers(|providers| {
+            providers.add(MicroserviceServiceProvider);
+        })
+        .create()
+        .boot()
+        .await
+        .expect_err("no library registers kafka")
+        .to_string();
+
+    assert!(error.contains("EVENT_STREAM_DRIVER is `kafka`"), "{error}");
+}
+
+#[tokio::test]
 async fn a_service_that_calls_nobody_starts_without_a_driver() {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))

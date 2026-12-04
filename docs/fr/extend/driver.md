@@ -569,5 +569,5 @@ impl RegistrarExt for Registrar {
 ```
 
 `app.rpc()` et `app.archives()` suivent le même modèle, avec leurs listes `RpcDrivers` et
-`ArchiveStores`. Un nom sans pilote, comme `EVENT_STREAM_DRIVER=kafka`, arrête le premier envoi avec
-« pilote d'événements inconnu : kafka ».
+`ArchiveStores`. Un nom sans pilote, comme `EVENT_STREAM_DRIVER=kafka`, empêche le service de
+démarrer : « EVENT_STREAM_DRIVER is `kafka`, which isn't a registered stream driver ».

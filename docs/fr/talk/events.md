@@ -152,9 +152,9 @@ pub fn routes(route: &mut Router) {
 }
 ```
 
-L'événement ne part qu'une fois la transaction validée, et jamais si elle est annulée. Appeler
-`emit` hors d'une transaction renvoie une erreur : rien ne garantirait alors que les données
-annoncées sont écrites.
+L'événement ne part qu'une fois la transaction validée, et jamais si elle est annulée, comme un
+événement de Laravel Rust attend la validation avant ses `#[listener]`. Hors d'une transaction,
+il part tout de suite : ce qui a été écrit avant `emit` l'est déjà.
 
 ## analytics compte
 
@@ -224,7 +224,9 @@ pub mod handlers;
 
 La marque [`handle_once`](#ce-que-le-paquet-garantit) demande `EVENT_STREAM_HANDLE_ONCE=true` dans
 le service. La fonction est reliée à l'événement par le type de son argument. Elle peut aussi demander des
-services avec `Inject<T>`, comme un `#[listener]`.
+services avec `Inject<T>`, comme un `#[listener]`. Comme eux, les fonctions de la bibliothèque `app`
+du service sont trouvées toutes seules ; une autre bibliothèque ajoute les siennes avec
+`app.stream().discover(env!("CARGO_CRATE_NAME"))` dans son fournisseur.
 
 Le contrôleur lit ce qu'`analytics` a compté, pour un utilisateur qui en a la
 [permission](/fr/talk/calls#analytics-verifie-l-identite-et-la-permission) :
@@ -269,8 +271,8 @@ laravel stream:consume
 ```
 
 Chaque service garde sa propre position dans le flux. Un service arrêté ou en retard reprend où il
-en était, sans retenir les autres. Faites tourner un consommateur par service : un second attend que
-le premier s'arrête, parce que deux lecteurs ne respecteraient plus l'ordre.
+en était, sans retenir les autres. Ce que font plusieurs consommateurs d'un même service dépend du
+pilote : avec Redis, ils se partagent les événements et l'ordre n'est plus garanti.
 
 ## Ce que le paquet garantit
 
