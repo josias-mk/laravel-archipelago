@@ -1740,6 +1740,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "laravel-microservice-stream-redis"
+version = "0.1.0"
+dependencies = [
+ "laravel-microservice",
+ "laravel-rust",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "laravel-rust"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

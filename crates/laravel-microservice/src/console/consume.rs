@@ -24,7 +24,19 @@ pub async fn stream_consume(console: &mut Console, microservice: Section<Microse
         microservice.name, microservice.event_stream_driver
     ));
     let streams = laravel::resolve::<Streams>().await?;
-    let consumer = Consumer::new(microservice.name.clone(), stopping);
+    let transport = streams.transport().await?;
+    if microservice.single_reader && !transport.keeps_a_single_reader() {
+        return Err(laravel::Error::msg(format!(
+            "EVENT_STREAM_SINGLE_READER is true, but the `{}` stream driver can't keep a single reader",
+            microservice.event_stream_driver
+        )));
+    }
+    let consumer = Consumer::new(
+        microservice.name.clone(),
+        stopping,
+        microservice.single_reader,
+        microservice.backoff()?,
+    );
 
-    streams.transport().await?.consume(&consumer).await
+    transport.consume(&consumer).await
 }

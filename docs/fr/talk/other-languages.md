@@ -99,7 +99,7 @@ La passerelle retire toujours l'en-tête `X-Identity` envoyé par le client avan
 
 | Élément | Valeur |
 |---|---|
-| clé du flux | `microservices:events` |
+| clé du flux | `microservice:events` |
 | publication | `XADD {clé} * envelope {json}` |
 | lecture | un groupe au nom du programme |
 | création du groupe | à partir de `0` |
@@ -113,7 +113,7 @@ Un programme peut être le propriétaire d'une copie. Il annonce chaque changeme
 {
   "id": "0191f3c2-8a41-7c2e-9b55-3f1c7d0a4e88",
   "emitter": "iam",
-  "name": "microservices.shadow.changed",
+  "name": "microservice.shadow.changed",
   "payload": {
     "source": "users",
     "key": 42,

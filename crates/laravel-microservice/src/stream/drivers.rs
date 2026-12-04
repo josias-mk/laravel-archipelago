@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use laravel::container::Container;
 
 use crate::stream::transports::{Memory, Null};
-use crate::stream::{Consumer, Envelope, StreamTransport};
+use crate::stream::{Consumer, Envelope, Position, StreamStatus, StreamTransport};
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -14,6 +14,14 @@ pub(crate) trait AnyStreamTransport: Send + Sync {
     fn publish<'a>(&'a self, envelope: &'a Envelope) -> BoxFuture<'a, laravel::Result<()>>;
 
     fn consume<'a>(&'a self, consumer: &'a Consumer) -> BoxFuture<'a, laravel::Result<()>>;
+
+    fn keeps_a_single_reader(&self) -> bool;
+
+    fn skip_oldest<'a>(&'a self, consumer: &'a str) -> BoxFuture<'a, laravel::Result<Option<Envelope>>>;
+
+    fn skip_until<'a>(&'a self, consumer: &'a str, until: Position) -> BoxFuture<'a, laravel::Result<u64>>;
+
+    fn status<'a>(&'a self, consumer: &'a str) -> BoxFuture<'a, laravel::Result<Option<StreamStatus>>>;
 }
 
 impl<T: StreamTransport> AnyStreamTransport for T {
@@ -23,6 +31,22 @@ impl<T: StreamTransport> AnyStreamTransport for T {
 
     fn consume<'a>(&'a self, consumer: &'a Consumer) -> BoxFuture<'a, laravel::Result<()>> {
         Box::pin(StreamTransport::consume(self, consumer))
+    }
+
+    fn keeps_a_single_reader(&self) -> bool {
+        StreamTransport::keeps_a_single_reader(self)
+    }
+
+    fn skip_oldest<'a>(&'a self, consumer: &'a str) -> BoxFuture<'a, laravel::Result<Option<Envelope>>> {
+        Box::pin(StreamTransport::skip_oldest(self, consumer))
+    }
+
+    fn skip_until<'a>(&'a self, consumer: &'a str, until: Position) -> BoxFuture<'a, laravel::Result<u64>> {
+        Box::pin(StreamTransport::skip_until(self, consumer, until))
+    }
+
+    fn status<'a>(&'a self, consumer: &'a str) -> BoxFuture<'a, laravel::Result<Option<StreamStatus>>> {
+        Box::pin(StreamTransport::status(self, consumer))
     }
 }
 

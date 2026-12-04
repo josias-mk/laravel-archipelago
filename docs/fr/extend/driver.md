@@ -46,8 +46,10 @@ fabrique ne tourne qu'au premier événement. `app.stream()` vient du trait
 `laravel_microservice::RegistrarExt`, que le fournisseur importe ;
 [la fin de cette page](#ou-le-paquet-range-les-pilotes) montre où le paquet range les pilotes.
 
-La conduite `defer` ne demande rien au pilote : quand un handler échoue, `consumer.deliver()` note
-l'échec dans le Redis commun puis réussit, et le pilote confirme l'événement.
+La conduite après un échec ne demande rien au pilote : `consumer.deliver()` l'applique. Avec `block`,
+il échoue au premier handler en échec, et le pilote laisse l'événement en attente pour le relire. Avec
+`skip` et `defer`, il exécute tous les handlers, note ceux qui ont échoué s'il s'agit de `defer`, puis
+réussit, et le pilote confirme l'événement.
 
 ### Les garanties à tenir
 
@@ -73,12 +75,40 @@ lisent le flux.
 
 ### Les capacités facultatives
 
-| Interface | Active | Sans elle |
+Ce sont des méthodes de `StreamTransport` qui ont un corps par défaut : un pilote ne les écrit que
+s'il sait les tenir.
+
+```rust
+pub enum Position {
+    At(laravel::time::Timestamp),
+    Entry(String),
+}
+
+pub struct StreamStatus {
+    pub lag: Option<u64>,
+    pub pending: u64,
+    pub oldest_tries: Option<u64>,
+}
+
+// dans StreamTransport
+fn keeps_a_single_reader(&self) -> bool;
+async fn skip_oldest(&self, consumer: &str) -> laravel::Result<Option<Envelope>>;
+async fn skip_until(&self, consumer: &str, until: Position) -> laravel::Result<u64>;
+async fn status(&self, consumer: &str) -> laravel::Result<Option<StreamStatus>>;
+```
+
+| Méthode | Active | Sans elle |
 |---|---|---|
-| `TrimsStreams` | `stream:trim` | le flux n'est pas nettoyé |
-| `ArchivesStreams` | `stream:export` | pas d'export |
-| `SkipsEntries` | `stream:skip` | pas de mise à l'écart |
-| `ReportsStatus` | `stream:status` | le retard du service n'est pas affiché |
+| `keeps_a_single_reader` | `EVENT_STREAM_SINGLE_READER=true` | `stream:consume` refuse de lire |
+| `skip_oldest`, `skip_until` | `stream:skip` | la commande échoue |
+| `status` | `stream:status` | le retard du service s'affiche comme inconnu |
+
+Un pilote qui répond `true` à `keeps_a_single_reader` lit seul quand `consumer.single_reader()` est
+vrai : le pilote Redis prend une clé de verrou, un pilote RabbitMQ prendrait l'option « Single Active
+Consumer » du serveur. En prenant la main, il reprend ce que le service avait en cours avant de lire
+les nouveaux événements. Avec `block`, il attend `consumer.wait_after(échecs)` entre deux essais.
+
+`stream:trim`, `stream:export` et `stream:replay` ajoutent chacune la leur, de la même façon.
 
 ## Les appels
 
@@ -132,7 +162,7 @@ Les services ne changent pas : seuls leurs fournisseurs et leur `.env` changent.
 
 ```
 iam émet « Ada inscrite »
-  ─► JetStream, flux MICROSERVICES, sujet microservices.events
+  ─► JetStream, flux MICROSERVICE, sujet microservice.events
        (l'id de l'enveloppe sert d'id au message : envoyé deux fois, il n'est gardé qu'une)
 notifications lit avec son consommateur durable « notifications »  ─► sa propre position
 analytics     lit avec son consommateur durable « analytics »      ─► sa propre position
@@ -219,9 +249,9 @@ pub struct Nats {
     #[env("NATS_URL", default = "nats://127.0.0.1:4222")]
     pub url: String,
     // le flux JetStream qui garde les événements
-    #[env("NATS_STREAM", default = "MICROSERVICES")]
+    #[env("NATS_STREAM", default = "MICROSERVICE")]
     pub stream: String,
-    #[env("NATS_SUBJECT", default = "microservices.events")]
+    #[env("NATS_SUBJECT", default = "microservice.events")]
     pub subject: String,
 }
 ```

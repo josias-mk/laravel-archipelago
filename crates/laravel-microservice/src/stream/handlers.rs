@@ -6,6 +6,8 @@ use serde_json::Value;
 
 use crate::Microservice;
 use crate::stream::drivers::stream_drivers;
+use crate::stream::failures::Failure;
+use crate::stream::streams::Streams;
 use crate::stream::{Envelope, Event};
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -29,25 +31,78 @@ fn handlers(event: &str) -> Vec<&'static __Handler> {
         .collect()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OnHandleFailure {
+    Block,
+    Skip,
+    Defer,
+}
+
+impl OnHandleFailure {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "block" => Some(Self::Block),
+            "skip" => Some(Self::Skip),
+            "defer" => Some(Self::Defer),
+            _ => None,
+        }
+    }
+}
+
+// block stops at the first failure and fails, so the driver doesn't acknowledge; skip and defer run every
+// handler and succeed, defer noting each handler that failed
 pub(crate) async fn deliver(envelope: &Envelope) -> laravel::Result<()> {
-    let service = laravel::config().section::<Microservice>().name.clone();
-    if !envelope.recipients.is_empty() && !envelope.recipients.contains(&service) {
+    let microservice = laravel::config().section::<Microservice>().clone();
+    if !envelope.recipients.is_empty() && !envelope.recipients.contains(&microservice.name) {
         return Ok(());
     }
+    let conduct = OnHandleFailure::parse(&microservice.on_handle_failure).ok_or_else(|| {
+        laravel::Error::msg(format!(
+            "EVENT_STREAM_ON_HANDLE_FAILURE is `{}`; it takes `block`, `skip` or `defer`",
+            microservice.on_handle_failure
+        ))
+    })?;
 
-    let handlers = handlers(&envelope.name);
-    if let Some(handler) = handlers.iter().find(|handler| envelope.version > handler.version) {
+    for handler in handlers(&envelope.name) {
+        let Err(error) = run(handler, envelope, &microservice.name).await else {
+            continue;
+        };
+        match conduct {
+            OnHandleFailure::Block => return Err(error),
+            OnHandleFailure::Skip => laravel::report(error),
+            OnHandleFailure::Defer => {
+                laravel::resolve::<Streams>()
+                    .await?
+                    .failures()?
+                    .record(envelope, (handler.function)(), &error)
+                    .await?;
+                laravel::report(error);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+async fn run(handler: &__Handler, envelope: &Envelope, service: &str) -> laravel::Result<()> {
+    if envelope.version > handler.version {
         return Err(laravel::Error::msg(format!(
             "{service} reads {} up to version {}, and this one is version {}: deploy {service} first",
             envelope.name, handler.version, envelope.version
         )));
     }
 
-    for handler in handlers {
-        (handler.handle)(envelope.payload.clone(), envelope.version).await?;
-    }
+    (handler.handle)(envelope.payload.clone(), envelope.version).await
+}
 
-    Ok(())
+// `None` when no handler of the service bears that name any more, such as after a rename
+pub(crate) async fn retry(failure: &Failure) -> Option<laravel::Result<()>> {
+    let handler = handlers(&failure.envelope.name)
+        .into_iter()
+        .find(|handler| (handler.function)() == failure.handler)?;
+    let service = laravel::config().section::<Microservice>().name.clone();
+
+    Some(run(handler, &failure.envelope, &service).await)
 }
 
 #[doc(hidden)]

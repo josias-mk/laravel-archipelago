@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use laravel::container::Container;
 use tokio::sync::OnceCell;
@@ -6,11 +6,13 @@ use tokio::sync::OnceCell;
 use crate::Microservice;
 use crate::stream::Envelope;
 use crate::stream::drivers::{self, AnyStreamTransport};
+use crate::stream::failures::Failures;
 use crate::testing::streams::FakeStreams;
 
 pub(crate) struct Streams {
     app: Container,
     transport: OnceCell<Arc<dyn AnyStreamTransport>>,
+    failures: OnceLock<Failures>,
     fakes: Mutex<Vec<Arc<FakeStreams>>>,
 }
 
@@ -19,6 +21,7 @@ impl Streams {
         Self {
             app,
             transport: OnceCell::new(),
+            failures: OnceLock::new(),
             fakes: Mutex::new(Vec::new()),
         }
     }
@@ -31,6 +34,15 @@ impl Streams {
                 drivers::resolve(self.app.clone(), driver)
             })
             .await
+    }
+
+    pub(crate) fn failures(&self) -> laravel::Result<&Failures> {
+        if let Some(failures) = self.failures.get() {
+            return Ok(failures);
+        }
+        let failures = Failures::new(self.app.config().section::<Microservice>())?;
+
+        Ok(self.failures.get_or_init(|| failures))
     }
 
     pub(crate) async fn publish(&self, envelope: &Envelope) -> laravel::Result<()> {

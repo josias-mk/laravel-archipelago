@@ -280,12 +280,12 @@ pilote : avec Redis, ils se partagent les événements et l'ordre n'est plus gar
 qui porte `reliable_publish` est aussi gardé en base, ce qui permet de le renvoyer après une panne.
 
 Le réglage est double, comme `handle_once` : l'événement porte la marque, et le service met
-`EVENT_STREAM_RELIABLE_PUBLISH=true` (désactivé par défaut), ce qui crée la table `event_publications`.
+`EVENT_STREAM_RELIABLE_PUBLISH=true` (désactivé par défaut), ce qui crée la table `event_stream_publications`.
 Un événement sans la marque n'y est jamais écrit : il est perdu si le processus s'arrête, ou si Redis
 ne répond pas, entre la validation et l'envoi. Un événement marqué, émis par un service dont la variable
 est fausse, fait échouer `emit()` : il se croirait protégé sans l'être.
 
-Un événement marqué est écrit dans `event_publications`, dans la même transaction que les données,
+Un événement marqué est écrit dans `event_stream_publications`, dans la même transaction que les données,
 avec `published_at` vide. Une fois l'événement envoyé, `published_at` et `stream_id` (l'identifiant de
 l'entrée dans Redis) sont remplis :
 
@@ -306,7 +306,7 @@ Les lignes publiées restent : `stream:prune-publications` retire les anciennes.
 
 **Traiter une seule fois, à la demande.** Le flux peut livrer deux fois le même événement après un
 arrêt. Un handler marqué `#[stream_handler(handle_once)]` ne le traite qu'une fois : le paquet ouvre
-une transaction autour de lui et y écrit une ligne dans `event_consumptions`. À la seconde livraison,
+une transaction autour de lui et y écrit une ligne dans `event_stream_consumptions`. À la seconde livraison,
 la ligne existe et le handler n'est pas appelé. S'il échoue, la ligne est annulée avec le reste.
 
 La marque demande `EVENT_STREAM_HANDLE_ONCE=true`. Elle couvre ce que le handler écrit dans sa base,

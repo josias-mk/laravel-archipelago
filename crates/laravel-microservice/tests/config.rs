@@ -26,6 +26,11 @@ fn an_unset_variable_takes_the_documented_default() {
     assert_eq!(microservice.rpc_cache_connection, "shared");
     assert_eq!(microservice.rpc_cache_prefix, "");
     assert_eq!(microservice.event_stream_driver, "memory");
+    assert_eq!(microservice.on_handle_failure, "block");
+    assert!(!microservice.single_reader);
+    assert_eq!(microservice.backoff, "2,4,8,16,32,60");
+    assert_eq!(microservice.failed_driver, "redis");
+    assert_eq!(microservice.failed_connection, "shared");
     assert!(!microservice.reliable_publish);
     assert!(!microservice.handle_once);
     assert_eq!(microservice.archive, "file");
@@ -101,6 +106,62 @@ async fn notifications_does_not_start_with_an_unknown_stream_driver() {
         .to_string();
 
     assert!(error.contains("EVENT_STREAM_DRIVER is `kafka`"), "{error}");
+}
+
+#[tokio::test]
+async fn notifications_does_not_start_with_an_unknown_conduct_on_failure() {
+    let error = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([
+            ("SERVICE_NAME", "notifications"),
+            ("EVENT_STREAM_ON_HANDLE_FAILURE", "retry"),
+        ])
+        .with_providers(|providers| {
+            providers.add(MicroserviceServiceProvider);
+        })
+        .create()
+        .boot()
+        .await
+        .expect_err("retry isn't a conduct")
+        .to_string();
+
+    assert!(error.contains("EVENT_STREAM_ON_HANDLE_FAILURE is `retry`"), "{error}");
+}
+
+async fn boot_error<const N: usize>(envs: [(&str, &str); N]) -> String {
+    Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_env("SERVICE_NAME", "notifications")
+        .with_envs(envs)
+        .with_providers(|providers| {
+            providers.add(MicroserviceServiceProvider);
+        })
+        .create()
+        .boot()
+        .await
+        .expect_err("notifications should not start")
+        .to_string()
+}
+
+#[tokio::test]
+async fn notifications_does_not_start_with_an_unreadable_backoff() {
+    let error = boot_error([("EVENT_STREAM_BACKOFF", "2s,4s")]).await;
+
+    assert!(error.contains("EVENT_STREAM_BACKOFF is `2s,4s`"), "{error}");
+}
+
+#[tokio::test]
+async fn notifications_does_not_defer_without_the_redis_connection_of_its_notes() {
+    let error = boot_error([
+        ("EVENT_STREAM_ON_HANDLE_FAILURE", "defer"),
+        ("EVENT_STREAM_FAILED_CONNECTION", "notes"),
+    ])
+    .await;
+
+    assert!(
+        error.contains("EVENT_STREAM_FAILED_CONNECTION names `notes`"),
+        "{error}"
+    );
 }
 
 #[tokio::test]

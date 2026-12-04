@@ -7,6 +7,8 @@ use crate::rpc::RpcInterceptors;
 use crate::rpc::calls::Calls;
 use crate::rpc::drivers::rpc_drivers;
 use crate::stream::drivers::stream_drivers;
+use crate::stream::failures::Failures;
+use crate::stream::handlers::OnHandleFailure;
 use crate::stream::streams::Streams;
 
 pub struct MicroserviceServiceProvider;
@@ -36,6 +38,29 @@ impl ServiceProvider for MicroserviceServiceProvider {
             return Err(laravel::Error::msg(format!(
                 "EVENT_STREAM_DRIVER is `{}`, which isn't a registered stream driver",
                 microservice.event_stream_driver
+            )));
+        }
+        let conduct = OnHandleFailure::parse(&microservice.on_handle_failure).ok_or_else(|| {
+            laravel::Error::msg(format!(
+                "EVENT_STREAM_ON_HANDLE_FAILURE is `{}`; it takes `block`, `skip` or `defer`",
+                microservice.on_handle_failure
+            ))
+        })?;
+        microservice.backoff()?;
+        Failures::new(microservice)?;
+        // `defer` notes its failures there: a missing connection would only show at the first failure
+        if conduct == OnHandleFailure::Defer
+            && microservice.failed_driver == "redis"
+            && !app
+                .config()
+                .redis
+                .connections
+                .contains_key(&microservice.failed_connection)
+        {
+            return Err(laravel::Error::msg(format!(
+                "EVENT_STREAM_ON_HANDLE_FAILURE is `defer`, but EVENT_STREAM_FAILED_CONNECTION names `{}`, \
+                 which isn't a Redis connection of this service",
+                microservice.failed_connection
             )));
         }
 

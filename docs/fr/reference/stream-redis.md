@@ -13,11 +13,40 @@ laravel-microservice-stream-redis = "0.1"
 | Variable | Défaut | Rôle |
 |---|---|---|
 | `EVENT_STREAM_CONNECTION` | `shared` | connexion Redis |
-| `EVENT_STREAM_KEY` | `microservices:events` | clé du flux `default` |
-| `EVENT_STREAM_BLOCK` | 5 s | attente d'une lecture |
+| `EVENT_STREAM_KEY` | `microservice:events` | clé du flux `default` |
+| `EVENT_STREAM_BLOCK` | 5 s | attente des nouveaux événements, sur une connexion à part |
 | `EVENT_STREAM_COUNT` | 50 | événements lus à la fois |
-| `EVENT_STREAM_CLAIM_AFTER` | 60 s | reprise d'un lecteur disparu |
-| `EVENT_STREAM_ON_HANDLE_FAILURE` | `block` | `block`, `skip` ou `defer` |
+| `EVENT_STREAM_CLAIM_AFTER` | 60 s | plusieurs lecteurs : reprise de ce qu'un processus mort tenait |
+| `EVENT_STREAM_SINGLE_READER_LEASE` | 30 s | lecteur unique : délai avant qu'un autre processus prenne la main |
+
+Chaque processus `stream:consume` lit sous le nom `{service}:{uuid}`, tiré à son démarrage. Redis note
+sous ce nom chaque événement qu'il lui donne, jusqu'à sa confirmation.
+
+L'attente des nouveaux événements bloque la connexion qui la porte : le pilote la fait sur une
+connexion à part, comme le demande la doc Redis de Laravel Rust, pour ne pas retenir les autres
+commandes du processus. Si Redis ne répond plus, `stream:consume` ne s'arrête pas : il réessaie après
+1 s, puis 2, 4… jusqu'à 60 s, et signale chaque erreur.
+
+## Un ou plusieurs lecteurs
+
+**Plusieurs lecteurs** (par défaut) : chaque processus du service lit en même temps, et Redis leur
+répartit les événements. L'ordre n'est pas garanti entre eux. Un processus signale toutes les
+`EVENT_STREAM_CLAIM_AFTER / 3` qu'il tient encore ce qu'il traite : un autre ne le lui prend pas, même
+pendant un long traitement ou une attente entre deux essais. S'il meurt, ce qu'il tenait est repris par
+un autre après `EVENT_STREAM_CLAIM_AFTER`.
+
+**Lecteur unique** (`EVENT_STREAM_SINGLE_READER=true`) : un seul processus du service lit à la fois.
+Il tient la clé `{EVENT_STREAM_KEY}:reader:{service}` et la prolonge tant qu'il vit ; les autres
+attendent. En prenant la main, un processus reprend tout ce que le service avait en cours, puis le
+traite du plus ancien au plus récent avant les nouveaux :
+
+```
+analytics:7f3a lit, Ada échoue avec block ; le processus meurt
+analytics:c21e attend la fin du bail (EVENT_STREAM_SINGLE_READER_LEASE), prend la main
+  reprend Ada et Bob, notés au nom de 7f3a → Ada, Bob, puis Carla
+```
+
+Un arrêt propre rend la clé tout de suite : l'autre processus prend la main sans attendre.
 
 ## Garanties
 
@@ -25,17 +54,17 @@ laravel-microservice-stream-redis = "0.1"
   où il en est de sa lecture.
 - **Un événement échoué revient.** Un événement que le service n'a pas déclaré traité reste en
   attente et lui revient.
-- **L'ordre tient quand une seule instance du service lit.** Le flux est lu dans l'ordre où les
-  événements y ont été écrits. Si plusieurs instances lancent `stream:consume`, Redis leur répartit
-  les événements : chacune en traite une partie, et l'ordre n'est plus garanti entre elles.
+- **L'ordre tient avec un lecteur unique,** redémarrages compris. Avec plusieurs lecteurs, il n'est pas
+  garanti.
 
 L'ordre ne vaut qu'à l'intérieur d'un flux. Par défaut tous les événements partent sur un seul.
 
-Après un échec :
+Après un échec, la conduite se règle par `EVENT_STREAM_ON_HANDLE_FAILURE`, commune à tous les
+pilotes : voir [la configuration](/fr/reference/configuration).
 
 | Valeur | Conduite |
 |---|---|
-| `block` | l'événement est retenté avant les suivants |
+| `block` | l'événement est retenté avant les suivants, après les attentes de `EVENT_STREAM_BACKOFF` |
 | `skip` | il est abandonné |
 | `defer` | il est noté, puis retenté à la demande |
 

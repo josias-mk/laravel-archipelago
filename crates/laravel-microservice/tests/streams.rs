@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 
 use laravel::console::Signal;
@@ -6,7 +6,7 @@ use laravel::container::Inject;
 use laravel::db;
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
-use laravel_microservice::stream::{Envelope, Event, stream_handler};
+use laravel_microservice::stream::{Consumer, Envelope, Event, StreamTransport, stream_handler};
 use laravel_microservice::testing::streams;
 use laravel_microservice::{MicroserviceServiceProvider, RegistrarExt};
 use serde::{Deserialize, Serialize};
@@ -37,19 +37,43 @@ pub struct UserErased {
     pub user_id: i64,
 }
 
-// what analytics records, in the order it receives the registrations
+// what analytics records, in the order it receives the registrations; its database may be down for someone
 #[derive(Default)]
-pub struct Signups(Mutex<Vec<i64>>);
+pub struct Signups {
+    recorded: Mutex<Vec<i64>>,
+    down_for: Mutex<HashMap<i64, u32>>,
+}
 
 impl Signups {
     fn all(&self) -> Vec<i64> {
-        self.0.lock().expect("signups").clone()
+        self.recorded.lock().expect("signups").clone()
+    }
+
+    fn down_for(&self, user_id: i64, times: u32) {
+        self.down_for.lock().expect("signups").insert(user_id, times);
     }
 }
 
 #[stream_handler]
 pub async fn record_signup(event: UserRegistered, signups: Inject<Signups>) -> laravel::Result<()> {
-    signups.0.lock().expect("signups").push(event.user_id);
+    if let Some(times) = signups.down_for.lock().expect("signups").get_mut(&event.user_id)
+        && *times > 0
+    {
+        *times -= 1;
+        return Err(laravel::Error::msg("the analytics database is down"));
+    }
+    signups.recorded.lock().expect("signups").push(event.user_id);
+
+    Ok(())
+}
+
+// a second handler of the same event, which never fails
+#[derive(Default)]
+pub struct Counted(Mutex<u32>);
+
+#[stream_handler]
+pub async fn count_signup(_event: UserRegistered, counted: Inject<Counted>) -> laravel::Result<()> {
+    *counted.0.lock().expect("counted") += 1;
 
     Ok(())
 }
@@ -57,13 +81,18 @@ pub async fn record_signup(event: UserRegistered, signups: Inject<Signups>) -> l
 fn service(name: &str) -> ApplicationBuilder {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_envs([("SERVICE_NAME", name), ("DATABASE_URL", "sqlite::memory:")])
+        .with_envs([
+            ("SERVICE_NAME", name),
+            ("DATABASE_URL", "sqlite::memory:"),
+            ("EVENT_STREAM_FAILED_DRIVER", "memory"),
+        ])
         .with_providers(|providers| {
             providers.add(MicroserviceServiceProvider);
         })
         .with_services(|app| {
             app.stream().discover(env!("CARGO_CRATE_NAME"));
             app.instance(Signups::default());
+            app.instance(Counted::default());
         })
 }
 
@@ -73,6 +102,18 @@ fn iam() -> Application {
 
 fn analytics() -> Application {
     service("analytics").create()
+}
+
+fn analytics_deferring() -> Application {
+    service("analytics")
+        .with_env("EVENT_STREAM_ON_HANDLE_FAILURE", "defer")
+        .create()
+}
+
+fn analytics_skipping() -> Application {
+    service("analytics")
+        .with_env("EVENT_STREAM_ON_HANDLE_FAILURE", "skip")
+        .create()
 }
 
 fn registered(version: u32, payload: Value, recipients: &[&str]) -> Envelope {
@@ -232,6 +273,187 @@ async fn stream_consume_hands_the_events_over_in_order(app: Application) -> lara
         .assert_successful();
 
     assert_eq!(laravel::resolve::<Signups>().await?.all(), [42, 7]);
+
+    Ok(())
+}
+
+#[laravel::test(app = analytics)]
+async fn with_block_the_registrations_after_a_failing_one_wait(app: Application) -> laravel::Result<()> {
+    let signups = laravel::resolve::<Signups>().await?;
+    signups.down_for(42, u32::MAX);
+    UserRegistered { user_id: 42 }.emit().await?;
+    UserRegistered { user_id: 7 }.emit().await?;
+
+    app.command("stream:consume")
+        .sends_signal(Signal::Interrupt)
+        .await
+        .assert_successful();
+    assert!(signups.all().is_empty(), "Bob waits behind Ada: {:?}", signups.all());
+
+    app.command("stream:skip")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("iam.user.registered");
+    app.command("stream:consume")
+        .sends_signal(Signal::Interrupt)
+        .await
+        .assert_successful();
+    assert_eq!(signups.all(), [7]);
+
+    Ok(())
+}
+
+// a driver that only publishes and reads: it can't keep a single reader
+struct Plain;
+
+impl StreamTransport for Plain {
+    async fn publish(&self, _envelope: &Envelope) -> laravel::Result<()> {
+        Ok(())
+    }
+
+    async fn consume(&self, _consumer: &Consumer) -> laravel::Result<()> {
+        Ok(())
+    }
+}
+
+fn analytics_alone_on_plain() -> Application {
+    service("analytics")
+        .with_envs([("EVENT_STREAM_DRIVER", "plain"), ("EVENT_STREAM_SINGLE_READER", "true")])
+        .with_services(|app| {
+            app.stream().extend("plain", |_| async { Ok(Plain) });
+        })
+        .create()
+}
+
+#[laravel::test(app = analytics_alone_on_plain)]
+async fn a_driver_that_cant_keep_a_single_reader_refuses_to_read(app: Application) {
+    app.command("stream:consume")
+        .sends_signal(Signal::Interrupt)
+        .await
+        .assert_failed()
+        .assert_error_output_contains("can't keep a single reader");
+}
+
+#[laravel::test(app = analytics_skipping)]
+async fn with_skip_a_failing_registration_is_dropped(app: Application) -> laravel::Result<()> {
+    let signups = laravel::resolve::<Signups>().await?;
+    signups.down_for(42, 1);
+
+    streams::receive(&streams::envelope(&UserRegistered { user_id: 42 })?).await?;
+    streams::receive(&streams::envelope(&UserRegistered { user_id: 7 })?).await?;
+
+    assert_eq!(signups.all(), [7]);
+    app.command("stream:failed")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("No failed events.");
+
+    Ok(())
+}
+
+#[laravel::test(app = analytics_deferring)]
+async fn with_defer_only_the_failing_handler_is_noted_then_retried(app: Application) -> laravel::Result<()> {
+    let signups = laravel::resolve::<Signups>().await?;
+    let counted = laravel::resolve::<Counted>().await?;
+    signups.down_for(42, 2);
+    let ada = streams::envelope(&UserRegistered { user_id: 42 })?;
+
+    streams::receive(&ada).await?;
+    streams::receive(&streams::envelope(&UserRegistered { user_id: 7 })?).await?;
+    // delivered a second time, Ada fails again: still one note
+    streams::receive(&ada).await?;
+
+    assert_eq!(signups.all(), [7]);
+    assert_eq!(*counted.0.lock().expect("counted"), 3);
+    app.command("stream:failed")
+        .await
+        .assert_successful()
+        .assert_output_contains(&ada.id)
+        .assert_output_contains("record_signup")
+        .assert_output_contains("the analytics database is down")
+        .assert_output_missing("count_signup");
+
+    app.command(&format!("stream:retry {}", ada.id))
+        .await
+        .assert_successful();
+
+    assert_eq!(signups.all(), [7, 42]);
+    assert_eq!(*counted.0.lock().expect("counted"), 3);
+    app.command("stream:failed")
+        .await
+        .assert_error_output_contains("No failed events.");
+
+    Ok(())
+}
+
+#[laravel::test(app = analytics_deferring)]
+async fn a_retry_that_fails_again_keeps_the_note(app: Application) -> laravel::Result<()> {
+    let signups = laravel::resolve::<Signups>().await?;
+    signups.down_for(42, 2);
+    let ada = streams::envelope(&UserRegistered { user_id: 42 })?;
+    streams::receive(&ada).await?;
+
+    app.command("stream:retry all")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("failed again");
+
+    assert!(signups.all().is_empty());
+    app.command("stream:failed").await.assert_output_contains(&ada.id);
+
+    Ok(())
+}
+
+#[laravel::test(app = analytics_deferring)]
+async fn failures_are_chosen_by_event_and_handler(app: Application) -> laravel::Result<()> {
+    let signups = laravel::resolve::<Signups>().await?;
+    signups.down_for(42, 1);
+    streams::receive(&streams::envelope(&UserRegistered { user_id: 42 })?).await?;
+
+    app.command("stream:retry all --handler=count_signup")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("No failed events found.");
+    app.command("stream:retry all --event=iam.user.erased")
+        .await
+        .assert_error_output_contains("No failed events found.");
+    assert!(signups.all().is_empty());
+
+    app.command("stream:retry all --event=iam.user.registered --handler=record_signup")
+        .await
+        .assert_successful();
+    assert_eq!(signups.all(), [42]);
+
+    Ok(())
+}
+
+#[laravel::test(app = analytics_deferring)]
+async fn forget_and_flush_delete_notes(app: Application) -> laravel::Result<()> {
+    let signups = laravel::resolve::<Signups>().await?;
+    signups.down_for(42, 1);
+    signups.down_for(7, 1);
+    let ada = streams::envelope(&UserRegistered { user_id: 42 })?;
+    let bob = streams::envelope(&UserRegistered { user_id: 7 })?;
+    streams::receive(&ada).await?;
+    streams::receive(&bob).await?;
+
+    app.command(&format!("stream:forget {}", ada.id))
+        .await
+        .assert_successful();
+    app.command("stream:failed")
+        .await
+        .assert_output_missing(&ada.id)
+        .assert_output_contains(&bob.id);
+    app.command("stream:forget 0193a1f0-0000-7000-8000-000000000000")
+        .await
+        .assert_exit_code(1);
+
+    app.command("stream:flush --hours=1")
+        .await
+        .assert_error_output_contains("No failed events found.");
+    app.command("stream:flush")
+        .await
+        .assert_error_output_contains("1 failed event deleted.");
 
     Ok(())
 }
