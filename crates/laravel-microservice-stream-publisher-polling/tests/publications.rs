@@ -11,7 +11,7 @@ use laravel::redis;
 use laravel::testing::prelude::*;
 use laravel_microservice::stream::{Envelope, Event, Hold, Published, Pulled, Reader, StreamTransport};
 use laravel_microservice::{Microservice, MicroserviceServiceProvider};
-use laravel_microservice_stream_publisher_polling::PollingPublisherServiceProvider;
+use laravel_microservice_stream_publisher_polling::{PollingPublisher, PollingPublisherServiceProvider};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -160,10 +160,55 @@ fn iam_relaying_in_redis() -> Application {
         .create()
 }
 
+// the stream transport's key rule, from the same EVENT_STREAM_TRANSPORT_REDIS_PREFIX
 fn relay_key(stream: &str) -> String {
-    let service = laravel::config().section::<Microservice>().name.clone();
+    let config = laravel::config();
+    let service = &config.section::<Microservice>().name;
+    let prefix = &config.section::<PollingPublisher>().relay_redis_prefix;
 
-    format!("stream:{stream}:{service}:relay")
+    format!("{prefix}:{stream}:{service}:relay")
+}
+
+// a prefix of its own, as a service whose stream transport has EVENT_STREAM_TRANSPORT_REDIS_PREFIX=acme
+fn iam_relaying_in_redis_under_its_prefix() -> Application {
+    let service = format!("iam-{}", &Uuid::new_v4().simple().to_string()[..8]);
+
+    iam_with("polling")
+        .with_env("SERVICE_NAME", &service)
+        .with_env("EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER", "redis")
+        .with_env("EVENT_STREAM_TRANSPORT_REDIS_PREFIX", "acme")
+        .with_config(|config: &mut Config, _env: &Env| {
+            config
+                .redis
+                .add_connection("shared", ConnectionConfig::new("redis://127.0.0.1:6379/5"));
+        })
+        .create()
+}
+
+#[laravel::test(app = iam_relaying_in_redis_under_its_prefix)]
+async fn the_relay_key_follows_the_stream_transport_s_prefix(app: Application) -> laravel::Result<()> {
+    migrated(&app).await;
+    let key = relay_key("default");
+    assert!(key.starts_with("acme:default:"), "{key}");
+    // another relay holds the stream under the prefixed key: this one must see it
+    let _: Option<String> = redis::connection("shared")?
+        .command("SET")
+        .arg(&key)
+        .arg("iam:another")
+        .arg("PX")
+        .arg(60_000)
+        .await?;
+    UserRegistered { user_id: 42 }.emit().await?;
+
+    publish(&app).await;
+    let _: u64 = redis::connection("shared")?.command("DEL").arg(&key).await?;
+
+    assert!(
+        server().await?.user_ids().is_empty(),
+        "the relay took the stream despite the prefixed key"
+    );
+
+    Ok(())
 }
 
 fn iam_impatient() -> Application {

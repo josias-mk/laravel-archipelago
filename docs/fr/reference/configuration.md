@@ -31,7 +31,7 @@ une liste de durées par `_TIMES`, un nombre par `_COUNT`.
 | `EVENT_STREAM_PUBLISHER_POLLING_SLEEP_TIME` | 3 s | `polling` : pause de `stream:publish` quand l'outbox est vide |
 | `EVENT_STREAM_PUBLISHER_POLLING_BACKOFF_TIMES` | `2,4,8,16,32,60` | `polling` : secondes d'attente avant de renvoyer un événement qui n'est pas parti ; la dernière se répète |
 | `EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER` | `database` | `polling` : où les `stream:publish` d'un service notent lequel envoie chaque flux : `database` (la table `event_stream_publication_relays`) ou `redis` |
-| `EVENT_STREAM_PUBLISHER_POLLING_RELAY_REDIS_CONNECTION` | `shared` | avec `redis` : la connexion, commune aux instances du service ; une clé par flux et par service, `stream:{stream}:{service}:relay` |
+| `EVENT_STREAM_PUBLISHER_POLLING_RELAY_REDIS_CONNECTION` | `shared` | avec `redis` : la connexion, commune aux instances du service ; une clé par flux et par service, `stream:{stream}:{service}:relay`, dont le début suit `EVENT_STREAM_TRANSPORT_REDIS_PREFIX` |
 | `EVENT_STREAM_PUBLISHER_POLLING_TIMEOUT` | 30 s | `polling` : attente maximale de la réponse du serveur pour un lot ; au-delà, le lot compte comme raté. Un flux reste tenu au plus le double |
 | `EVENT_STREAM_ARCHIVE_DRIVER` | `file` | stockage des exports |
 

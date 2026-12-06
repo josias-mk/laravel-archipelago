@@ -21,13 +21,16 @@ pub struct PollingPublisher {
     pub relay_driver: RelayDriver,
     #[env("EVENT_STREAM_PUBLISHER_POLLING_RELAY_REDIS_CONNECTION", default = "shared")]
     pub relay_redis_connection: String,
+    // the first word of every Redis key of the stream: the transport's variable, so both follow it
+    #[env("EVENT_STREAM_TRANSPORT_REDIS_PREFIX", default = "stream")]
+    pub relay_redis_prefix: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelayDriver {
     // the event_stream_publication_relays table, one row per stream
     Database,
-    // one key per stream and service: stream:{stream}:{service}:relay
+    // one key per stream and service: {prefix}:{stream}:{service}:relay
     Redis,
 }
 
@@ -49,6 +52,7 @@ impl PollingPublisher {
             RelayDriver::Database => Relays::Database,
             RelayDriver::Redis => Relays::Redis {
                 connection: self.relay_redis_connection.clone(),
+                prefix: self.relay_redis_prefix.clone(),
                 service: service.to_owned(),
             },
         }
@@ -59,12 +63,16 @@ impl PollingPublisher {
 #[derive(Debug, Clone)]
 pub(crate) enum Relays {
     Database,
-    Redis { connection: String, service: String },
+    Redis {
+        connection: String,
+        prefix: String,
+        service: String,
+    },
 }
 
 impl Relays {
-    // the key the stream transport's keys follow: the stream, the service, then what it holds
-    pub(crate) fn key(service: &str, stream: &str) -> String {
-        format!("stream:{stream}:{service}:relay")
+    // the rule of the stream transport's keys: the prefix, the stream, the service, then what it holds
+    pub(crate) fn key(prefix: &str, service: &str, stream: &str) -> String {
+        format!("{prefix}:{stream}:{service}:relay")
     }
 }

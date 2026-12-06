@@ -148,10 +148,14 @@ impl Polling {
 
                 Ok(taken == 1)
             }
-            Relays::Redis { connection, service } => {
+            Relays::Redis {
+                connection,
+                prefix,
+                service,
+            } => {
                 let taken: Option<String> = redis::connection(connection)?
                     .command("SET")
-                    .arg(Relays::key(service, stream))
+                    .arg(Relays::key(prefix, service, stream))
                     .arg(self.relay_id.as_str())
                     .arg("NX")
                     .arg("PX")
@@ -171,10 +175,14 @@ impl Polling {
                     .update(values! { relay_id: None::<String>, expires_at: None::<Timestamp> })
                     .await?;
             }
-            Relays::Redis { connection, service } => {
+            Relays::Redis {
+                connection,
+                prefix,
+                service,
+            } => {
                 let _: i64 = redis::connection(connection)?
                     .eval(RELEASE)
-                    .key(Relays::key(service, stream))
+                    .key(Relays::key(prefix, service, stream))
                     .arg(self.relay_id.as_str())
                     .await?;
             }

@@ -31,7 +31,9 @@ ce qu'il garde.
 
 `{stream}` est le nom du flux, `{service}` celui du service. Dans le flux, chaque service lit avec son propre groupe de
 lecture, nommé comme lui ; il lit ses relances avec le même groupe. `polling` tient, quand ses relais
-sont dans Redis, la clé `stream:{stream}:{service}:relay`.
+sont dans Redis, la clé `stream:{stream}:{service}:relay`. Toutes ces clés, celle du relais comprise,
+commencent par la valeur de `EVENT_STREAM_TRANSPORT_REDIS_PREFIX` : `stream` par défaut. Tous les
+services qui partagent un flux doivent avoir la même valeur.
 
 ## Lecture
 
