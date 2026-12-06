@@ -49,22 +49,13 @@ pub fn configure() -> ApplicationBuilder {
 `FoundationServiceProvider` vient de [`common`](/fr/talk/common#ce-que-foundation-ajoute) : il ajoute
 à chaque service ce que tous partagent.
 
-`PollingPublisherServiceProvider` envoie les événements émis par une outbox, le choix par défaut. Ses
-tables viennent de deux lignes que le service met chacune seule dans une de ses migrations, comme
-`laravel::cache::tables!();` :
+`PollingPublisherServiceProvider` envoie les événements émis par une outbox, le choix par défaut. Il
+apporte ses tables : `migrate` crée l'outbox, et la table des relais avec
+`EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER=database` (le défaut). Le service n'écrit aucune migration
+pour elles.
 
-```rust
-// services/analytics/database/migrations/2026_12_05_000000_create_event_stream_publications_table.rs
-laravel_microservice_stream_publisher_polling::publications_table!();
-```
-
-```rust
-// services/analytics/database/migrations/2026_12_05_000001_create_event_stream_publication_relays_table.rs
-laravel_microservice_stream_publisher_polling::relays_table!();
-```
-
-Un service qui envoie avec `EVENT_STREAM_PUBLISHER_DRIVER=direct` n'ajoute ni la bibliothèque, ni ces
-lignes.
+Un service qui envoie avec `EVENT_STREAM_PUBLISHER_DRIVER=direct` n'ajoute pas la bibliothèque, et
+n'a pas ces tables.
 
 ## La configuration
 

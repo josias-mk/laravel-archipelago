@@ -118,18 +118,17 @@ pub async fn stream_forget_publication(
     Ok(0)
 }
 
-// the service adds them by a line in one of its migrations: a missing one stops stream:publish with that line
+// declared by this library's provider: a missing one means migrate hasn't run since polling was chosen
 async fn tables_exist(relays: &Relays) -> laravel::Result<()> {
     let connection = db::default_connection()?;
-    let mut needed = vec![(OUTBOX, "publications_table")];
+    let mut needed = vec![OUTBOX];
     if matches!(relays, Relays::Database) {
-        needed.push((RELAYS, "relays_table"));
+        needed.push(RELAYS);
     }
-    for (table, line) in needed {
+    for table in needed {
         if !connection.schema().has_table(table).await? {
             return Err(laravel::Error::msg(format!(
-                "the {table} table is missing: add `laravel_microservice_stream_publisher_polling::{line}!();` \
-                 alone in a migration of the service, then run migrate"
+                "the {table} table is missing: run migrate"
             )));
         }
     }

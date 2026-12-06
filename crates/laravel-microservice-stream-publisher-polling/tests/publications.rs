@@ -90,12 +90,8 @@ impl StreamTransport for Recording {
     }
 }
 
-// each test has its own SQLite file, migrated like an application's database, with the lines the service adds
+// each test has its own SQLite file, migrated like an application's database; the tables come from the library
 fn iam_with(publisher: &str) -> ApplicationBuilder {
-    iam_migrating(publisher).with_migrations(laravel::db::migrations!("tests/migrations"))
-}
-
-fn iam_migrating(publisher: &str) -> ApplicationBuilder {
     let database = format!(
         "sqlite://{}/publications-{}.db?mode=rwc",
         env!("CARGO_TARGET_TMPDIR"),
@@ -138,12 +134,11 @@ fn iam_direct() -> Application {
 }
 
 // the relays note which one sends each stream in the local Redis, which stands for the shared one; each test has
-// its own service name, so its keys are its own; the service adds no line for the relays table
+// its own service name, so its keys are its own
 fn iam_relaying_in_redis() -> Application {
     let service = format!("iam-{}", &Uuid::new_v4().simple().to_string()[..8]);
 
-    iam_migrating("polling")
-        .with_migrations(laravel::db::migrations!("tests/outbox-only"))
+    iam_with("polling")
         .with_env("SERVICE_NAME", &service)
         .with_env("EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER", "redis")
         .with_config(|config: &mut Config, _env: &Env| {
@@ -310,7 +305,9 @@ async fn the_direct_publisher_sends_at_the_commit_without_an_outbox(app: Applica
     db::transaction(async |_| UserRegistered { user_id: 42 }.emit().await).await?;
 
     assert_eq!(server().await?.user_ids(), [42]);
-    assert!(rows().await?.is_empty());
+    // migrate created neither the outbox nor the relays table
+    assert!(db::table("event_stream_publications").count().await.is_err());
+    assert!(db::table("event_stream_publication_relays").count().await.is_err());
     app.command("stream:publish")
         .await
         .assert_successful()
@@ -486,7 +483,7 @@ async fn a_stream_held_in_redis_by_another_relay_waits_until_its_hold_lapses(app
     Ok(())
 }
 
-// the service added the outbox line only: with the relays in Redis, stream:publish needs nothing more
+// with the relays in Redis, migrate creates the outbox alone, and stream:publish needs nothing more
 #[laravel::test(app = iam_relaying_in_redis)]
 async fn with_relays_in_redis_stream_publish_needs_no_relays_table(app: Application) -> laravel::Result<()> {
     migrated(&app).await;
@@ -500,13 +497,13 @@ async fn with_relays_in_redis_stream_publish_needs_no_relays_table(app: Applicat
     Ok(())
 }
 
-// the service forgot the outbox line: stream:publish stops and says which line to add
+// migrate hasn't run: stream:publish stops and says so
 #[laravel::test(app = iam)]
-async fn stream_publish_without_the_outbox_table_names_the_line_to_add(app: Application) -> laravel::Result<()> {
+async fn stream_publish_before_migrate_asks_to_run_it(app: Application) -> laravel::Result<()> {
     app.command("stream:publish")
         .await
         .assert_failed()
-        .assert_error_output_contains("publications_table!();");
+        .assert_error_output_contains("run migrate");
 
     Ok(())
 }

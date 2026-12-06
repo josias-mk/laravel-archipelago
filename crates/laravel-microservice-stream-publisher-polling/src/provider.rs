@@ -23,6 +23,18 @@ impl ServiceProvider for PollingPublisherServiceProvider {
 
             async move { polling }
         });
+
+        // migrate creates only the tables this service's choices need
+        let microservice = app.config().section::<Microservice>();
+        if microservice.publisher_driver == "polling" {
+            let config = app.config().section::<PollingPublisher>();
+            let relays_in_database = matches!(config.relays(&microservice.name), Ok(Relays::Database));
+            app.migrations()
+                .add(laravel::db::migrations!("database/publications"));
+            if relays_in_database {
+                app.migrations().add(laravel::db::migrations!("database/relays"));
+            }
+        }
     }
 
     // its settings are read only when the service sends with it

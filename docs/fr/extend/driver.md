@@ -659,6 +659,6 @@ pub trait Publisher: Send + Sync + 'static {
 
 Pour envoyer, un publisher appelle `laravel_microservice::stream::send(&enveloppes)`, qui passe par le
 transport choisi et rend un `Published`. Un publisher qui envoie plus tard apporte sa propre commande,
-comme `polling` apporte `stream:publish`, et ses tables par des lignes de migration. Ses réglages
+comme `polling` apporte `stream:publish`, et ses tables par ses propres migrations. Ses réglages
 (pause, attentes entre deux essais) portent son nom : `EVENT_STREAM_PUBLISHER_{NOM}_…`, comme
 `EVENT_STREAM_PUBLISHER_POLLING_SLEEP_TIME`.

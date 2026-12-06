@@ -1,1 +1,0 @@
-laravel_microservice_stream_publisher_polling::publications_table!();

@@ -302,8 +302,8 @@ serveur en `EVENT_STREAM_PUBLISHER_POLLING_TIMEOUT` (30 s) compte comme raté. U
 meurt en plein lot garde son flux au plus le double (60 s), puis un autre le reprend.
 
 `polling`, sa commande et ses tables viennent de la bibliothèque
-`laravel-microservice-stream-publisher-polling` : le service ajoute son fournisseur et
-[deux lignes de migration](/fr/understand/service#les-fournisseurs).
+`laravel-microservice-stream-publisher-polling` : le service ajoute
+[son fournisseur](/fr/understand/service#les-fournisseurs), et `migrate` crée ses tables.
 
 Un événement part donc au plus `EVENT_STREAM_PUBLISHER_POLLING_SLEEP_TIME` après son commit. Si `stream:publish` ne
 tourne pas, rien ne part : `stream:status` affiche les publications en attente. Si le processus s'arrête

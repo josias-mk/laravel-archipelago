@@ -132,8 +132,8 @@ et chez ceux qui lisent, et l'ordre ne vaut qu'à l'intérieur d'un même flux :
 
 | Table | Créée avec | Contenu |
 |---|---|---|
-| `event_stream_publications` | la ligne `laravel_microservice_stream_publisher_polling::publications_table!();` | l'outbox de `polling` : les événements émis, avec leur état d'envoi |
-| `event_stream_publication_relays` | la ligne `laravel_microservice_stream_publisher_polling::relays_table!();`, avec `EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER=database` (le défaut) | une ligne par flux : le `stream:publish` qui l'envoie en ce moment |
+| `event_stream_publications` | `migrate`, avec `EVENT_STREAM_PUBLISHER_DRIVER=polling` (le défaut) | l'outbox de `polling` : les événements émis, avec leur état d'envoi |
+| `event_stream_publication_relays` | `migrate`, avec `polling` et `EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER=database` (le défaut) | une ligne par flux : le `stream:publish` qui l'envoie en ce moment |
 | `event_stream_consumptions` | `EVENT_STREAM_CONSUMER_HANDLE_ONCE` | traitements déjà faits |
 | `event_stream_failures` | `EVENT_STREAM_FAILED_DRIVER=database` | échecs notés par `defer` |
 
@@ -159,9 +159,9 @@ envoie le flux, le *relais* du motif de l'outbox : un identifiant tiré à son d
 `iam:7f3a…` ; vide quand personne ne l'envoie), `expires_at` (l'heure où un autre relais peut le
 prendre s'il n'a pas été rendu, par exemple parce que le processus est mort).
 
-Chaque ligne de migration se met seule dans un fichier de `database/migrations` du service. Il ajoute
-celles des tables qu'il utilise ; `stream:publish` refuse de démarrer quand une table dont il a besoin
-manque, et nomme la ligne à ajouter.
+La bibliothèque `polling` déclare elle-même les migrations de ses tables, selon ces réglages : `migrate`
+ne crée que celles dont le service a besoin. `stream:publish` refuse de démarrer quand l'une d'elles
+manque, et demande de lancer `migrate`.
 
 Si ces noms entrent en conflit avec les vôtres, changez-les avec
 `tables(publications, consumptions, failures)` dans le fichier de configuration.
