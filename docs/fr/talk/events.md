@@ -360,6 +360,82 @@ seul, [selon votre choix](/fr/run/streams#un-handler-qui-echoue).
 **L'ordre est celui des envois.** Les événements d'une même transaction partent dans l'ordre où ils
 ont été émis. Entre deux demandes simultanées, rien n'est garanti.
 
+## Les intercepteurs
+
+Un intercepteur entoure un événement à quatre moments : deux chez le service qui émet, deux chez celui
+qui reçoit. Chaque méthode fait passer la suite par `next.run()`, et peut agir avant et après.
+
+```
+iam                                                      analytics
+ emit(Ada) ─► [emitting] ─► publisher                     consumer ─► [receiving] ─────────────────────┐
+                               │ polling : outbox           pull(Ada)                                   │
+ stream:publish ─► [publishing] ─► transport ─► flux ───────►  ├─► [handling] ─► record_signup(Ada)    │
+                                                               └─► acknowledge(Ada) ◄───────────────────┘
+```
+
+| Méthode | Chez qui | Autour de |
+|---|---|---|
+| `emitting` | l'émetteur, dans sa requête | `emit()` ; l'enveloppe peut changer avant de continuer |
+| `publishing` | l'émetteur | l'envoi d'un lot au transport |
+| `receiving` | le récepteur | un événement, du `pull` à sa confirmation |
+| `handling` | le récepteur | chaque essai de chaque handler |
+
+`analytics` mesure le temps de chaque traitement, pour en suivre la moyenne :
+
+```rust
+// services/analytics/src/interceptors.rs
+use std::time::Instant;
+
+use laravel_microservice::stream::{Envelope, HandleNext, StreamInterceptor};
+
+pub struct Timing;
+
+impl StreamInterceptor for Timing {
+    async fn handling(&self, envelope: &Envelope, handler: &str, next: HandleNext<'_>) -> laravel::Result<()> {
+        let started = Instant::now();
+        let handled = next.run().await;
+        tracing::info!(
+            event = envelope.name.as_str(),
+            handler,
+            milliseconds = started.elapsed().as_millis() as u64,
+            failed = handled.is_err(),
+            "event handled"
+        );
+
+        handled
+    }
+}
+```
+
+Pour tout le service, avec les intercepteurs des appels :
+
+```rust
+// services/analytics/src/app.rs
+use laravel::Application;
+use laravel::foundation::ApplicationBuilder;
+use laravel_microservice::{MicroserviceServiceProvider, WithInterceptors};
+
+use crate::interceptors::Timing;
+
+pub fn configure() -> ApplicationBuilder {
+    Application::configure()
+        .with_providers(|providers| {
+            providers.add(MicroserviceServiceProvider);
+        })
+        .with_interceptors(|interceptors| {
+            interceptors.stream(|stream| {
+                stream.append(Timing);
+            });
+        })
+}
+```
+
+Pour un seul handler, le traitement seulement :
+`#[stream_handler(interceptors = [Timing])]`. Ceux du service tournent avant ceux du handler. Avec
+`tries`, `handling` tourne à chaque essai. Les intercepteurs tournent aussi avec
+[le fake des tests](/fr/run/testing) : `emitting` et `publishing` à l'émission, `receiving` et
+`handling` avec `streams::receive`. `handle_once` n'est pas un intercepteur : le consumer s'en charge.
+
 ## Traiter en tâche de fond
 
 Un traitement long retient les événements suivants. Confiez-le à la file du service :

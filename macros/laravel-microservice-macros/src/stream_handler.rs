@@ -9,13 +9,14 @@ const USAGE: &str = "`#[stream_handler]` goes on an async function that takes th
      `async fn record_signup(event: UserRegistered)`";
 
 const OPTIONS: &str = "unknown stream_handler option: expected `tries = 3`, `backoff = [10.seconds(), 1.minutes()]`, \
-     `on_failure = block`, `skip` or `defer`, or `handle_once`";
+     `on_failure = block`, `skip` or `defer`, `handle_once`, or `interceptors = [...]`";
 
 pub(crate) struct Args {
     tries: Option<Expr>,
     backoff: Option<Vec<Expr>>,
     on_failure: Option<TokenStream>,
     handle_once: bool,
+    interceptors: Vec<Expr>,
 }
 
 impl Parse for Args {
@@ -25,10 +26,20 @@ impl Parse for Args {
             backoff: None,
             on_failure: None,
             handle_once: false,
+            interceptors: Vec::new(),
         };
         for option in Punctuated::<Meta, Token![,]>::parse_terminated(input)? {
             match option {
                 Meta::Path(path) if path.is_ident("handle_once") => args.handle_once = true,
+                Meta::NameValue(option) if option.path.is_ident("interceptors") => match option.value {
+                    Expr::Array(list) => args.interceptors.extend(list.elems),
+                    value => {
+                        return Err(syn::Error::new_spanned(
+                            value,
+                            "`interceptors` takes a list, as in `interceptors = [Timing]`",
+                        ));
+                    }
+                },
                 Meta::NameValue(option) if option.path.is_ident("tries") => args.tries = Some(option.value),
                 Meta::NameValue(option) if option.path.is_ident("backoff") => {
                     args.backoff = Some(match option.value {
@@ -91,6 +102,7 @@ pub(crate) fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
         None => quote!(::core::option::Option::None),
     };
     let handle_once = args.handle_once;
+    let interceptors = &args.interceptors;
 
     Ok(quote! {
         #function
@@ -112,6 +124,9 @@ pub(crate) fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
                         handle_once: #handle_once,
                     }
                 },
+                interceptors: || ::std::vec![
+                    #(::laravel_microservice::stream::__interceptor(#interceptors)),*
+                ],
                 handle: |payload, from| ::std::boxed::Box::pin(async move {
                     let event = ::laravel_microservice::stream::__event::<#event>(payload, from)?;
 

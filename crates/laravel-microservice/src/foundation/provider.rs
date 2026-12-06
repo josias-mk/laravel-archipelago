@@ -6,6 +6,7 @@ use crate::Microservice;
 use crate::rpc::RpcInterceptors;
 use crate::rpc::calls::Calls;
 use crate::rpc::drivers::rpc_drivers;
+use crate::stream::StreamInterceptors;
 use crate::stream::drivers::{has_consumer, has_publisher, has_transport};
 use crate::stream::streams::Streams;
 
@@ -19,6 +20,7 @@ impl ServiceProvider for MicroserviceServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.discover(env!("CARGO_CRATE_NAME"));
         app.instance(RpcInterceptors::default());
+        app.instance(StreamInterceptors::default());
         app.singleton(async |app| Ok(Calls::new(app)));
         app.singleton(async |app| Ok(Streams::new(app)));
     }

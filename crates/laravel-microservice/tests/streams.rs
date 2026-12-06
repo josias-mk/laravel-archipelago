@@ -9,10 +9,11 @@ use laravel::db;
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
 use laravel_microservice::stream::{
-    Envelope, Event, Hold, OnHandleFailure, Published, Pulled, Reader, Stream, StreamTransport, stream_handler,
+    EmitNext, Envelope, Event, HandleNext, Hold, OnHandleFailure, PublishNext, Published, Pulled, Reader,
+    ReceiveNext, Stream, StreamInterceptor, StreamTransport, stream_handler,
 };
 use laravel_microservice::testing::streams;
-use laravel_microservice::{Microservice, MicroserviceServiceProvider};
+use laravel_microservice::{Microservice, MicroserviceServiceProvider, WithInterceptors};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -89,7 +90,7 @@ pub struct Erasures {
     down_for: Mutex<u32>,
 }
 
-#[stream_handler(tries = 3, backoff = [0.seconds()], on_failure = defer)]
+#[stream_handler(tries = 3, backoff = [0.seconds()], on_failure = defer, interceptors = [Audited])]
 pub async fn forget_signup(event: UserErased, erasures: Inject<Erasures>) -> laravel::Result<()> {
     let mut down_for = erasures.down_for.lock().expect("erasures");
     if *down_for > 0 {
@@ -99,6 +100,67 @@ pub async fn forget_signup(event: UserErased, erasures: Inject<Erasures>) -> lar
     erasures.erased.lock().expect("erasures").push(event.user_id);
 
     Ok(())
+}
+
+// what the interceptors saw, in order
+#[derive(Default)]
+pub struct Moments(Mutex<Vec<String>>);
+
+async fn moment(seen: String) -> laravel::Result<()> {
+    laravel::resolve::<Moments>().await?.0.lock().expect("moments").push(seen);
+
+    Ok(())
+}
+
+async fn moments() -> laravel::Result<Vec<String>> {
+    Ok(laravel::resolve::<Moments>().await?.0.lock().expect("moments").clone())
+}
+
+// the service's: it notes each moment, and gives the emitted event the locale of the request
+pub struct Recorded;
+
+impl StreamInterceptor for Recorded {
+    async fn emitting(&self, mut envelope: Envelope, next: EmitNext<'_>) -> laravel::Result<()> {
+        moment(format!("emitting {}", envelope.name)).await?;
+        envelope.headers.insert("locale".to_owned(), "fr".to_owned());
+
+        next.run(envelope).await
+    }
+
+    async fn publishing(&self, envelopes: &[Envelope], next: PublishNext<'_>) -> Published {
+        let locale = envelopes[0].headers.get("locale").cloned().unwrap_or_default();
+        if let Err(error) = moment(format!("publishing with locale {locale}")).await {
+            return Published::failed(error);
+        }
+
+        next.run().await
+    }
+
+    async fn receiving(&self, envelope: &Envelope, next: ReceiveNext<'_>) -> laravel::Result<()> {
+        moment(format!("receiving {}", envelope.name)).await?;
+        let received = next.run().await;
+        moment(format!("received {}", envelope.name)).await?;
+
+        received
+    }
+
+    async fn handling(&self, _envelope: &Envelope, handler: &str, next: HandleNext<'_>) -> laravel::Result<()> {
+        let name = handler.rsplit("::").next().unwrap_or(handler).to_owned();
+        moment(format!("handling {name}")).await?;
+
+        next.run().await
+    }
+}
+
+// forget_signup's own
+pub struct Audited;
+
+impl StreamInterceptor for Audited {
+    async fn handling(&self, _envelope: &Envelope, _handler: &str, next: HandleNext<'_>) -> laravel::Result<()> {
+        moment("audited".to_owned()).await?;
+
+        next.run().await
+    }
 }
 
 // notifications sends a welcome mail once, however many times the invitation comes
@@ -146,7 +208,18 @@ fn service(name: &str) -> ApplicationBuilder {
             app.instance(Counted::default());
             app.instance(Erasures::default());
             app.instance(Mails::default());
+            app.instance(Moments::default());
         })
+}
+
+fn analytics_intercepted() -> Application {
+    service("analytics")
+        .with_interceptors(|interceptors| {
+            interceptors.stream(|stream| {
+                stream.append(Recorded);
+            });
+        })
+        .create()
 }
 
 // `stream:consume` handles what is waiting, then stops
@@ -668,4 +741,68 @@ async fn stream_consume_refuses_an_undeclared_stream(app: Application) {
         .await
         .assert_failed()
         .assert_error_output_contains("the `shadows` stream isn't declared");
+}
+
+#[laravel::test(app = analytics_intercepted)]
+async fn the_service_s_interceptors_run_at_the_four_moments_in_order(app: Application) -> laravel::Result<()> {
+    UserRegistered { user_id: 42 }.emit().await?;
+    consume(&app).await;
+
+    let mut seen = moments().await?;
+    // the handlers of one event have no order between them
+    seen[3..5].sort();
+    assert_eq!(
+        seen,
+        [
+            "emitting iam.user.registered",
+            "publishing with locale fr",
+            "receiving iam.user.registered",
+            "handling count_signup",
+            "handling record_signup",
+            "received iam.user.registered",
+        ]
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = analytics_intercepted)]
+async fn an_envelope_changed_at_its_emission_reaches_the_fake(_app: Application) -> laravel::Result<()> {
+    let streams = streams::fake().await;
+
+    UserRegistered { user_id: 42 }.emit().await?;
+
+    assert_eq!(
+        streams.envelopes()[0].headers.get("locale").map(String::as_str),
+        Some("fr")
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = analytics_intercepted)]
+async fn a_handler_s_own_interceptor_runs_for_it_alone_after_the_service_s(_app: Application) -> laravel::Result<()> {
+    streams::receive(&streams::envelope(&UserRegistered { user_id: 42 })?).await?;
+    assert!(!moments().await?.iter().any(|seen| seen == "audited"));
+
+    streams::receive(&streams::envelope(&UserErased { user_id: 42 })?).await?;
+
+    let seen = moments().await?;
+    let forget = seen.iter().position(|seen| seen == "handling forget_signup");
+    let audited = seen.iter().position(|seen| seen == "audited");
+    assert!(forget.is_some() && audited > forget, "{seen:?}");
+
+    Ok(())
+}
+
+#[laravel::test(app = analytics_intercepted)]
+async fn a_retried_handler_runs_its_interceptors_at_each_try(_app: Application) -> laravel::Result<()> {
+    *laravel::resolve::<Erasures>().await?.down_for.lock().expect("erasures") = 2;
+
+    streams::receive(&streams::envelope(&UserErased { user_id: 42 })?).await?;
+
+    let audited = moments().await?.iter().filter(|seen| *seen == "audited").count();
+    assert_eq!(audited, 3, "two failures, then the success");
+
+    Ok(())
 }

@@ -2,14 +2,16 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use futures_util::future::BoxFuture;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 use crate::Microservice;
 use crate::stream::drivers::AnyStreamTransport;
 use crate::stream::handlers::{self, __Handler};
+use crate::stream::interceptors::{HandleNext, ReceiveNext};
 use crate::stream::streams::Streams;
-use crate::stream::{Consumer, Envelope, Failure, Hold, OnHandleFailure, Pulled, Reader};
+use crate::stream::{Consumer, Envelope, Failure, Hold, OnHandleFailure, Pulled, Reader, StreamInterceptors};
 use crate::wait::{Backoff, error_wait};
 
 // how long a handler marked `handle_once` stays known as done on an event
@@ -172,7 +174,8 @@ pub(crate) async fn receive(envelope: &Envelope) -> laravel::Result<()> {
     handle(transport.as_ref(), microservice, envelope, None, None).await
 }
 
-// fails only when the event must come back: a handler in `block` that keeps failing, or a stop meanwhile
+// fails only when the event must come back: a handler in `block` that keeps failing, or a stop meanwhile; the
+// service's interceptors run around it
 async fn handle(
     transport: &dyn AnyStreamTransport,
     microservice: &Microservice,
@@ -180,19 +183,38 @@ async fn handle(
     retry: Option<&Failure>,
     reader: Option<&Reader>,
 ) -> laravel::Result<()> {
+    let interceptors = laravel::resolve::<StreamInterceptors>().await?;
+    let interceptors = &*interceptors;
+    let last = || -> BoxFuture<'_, laravel::Result<()>> {
+        Box::pin(handle_handlers(transport, microservice, envelope, retry, reader, interceptors))
+    };
+
+    ReceiveNext::new(envelope, interceptors.list(), &last).run().await
+}
+
+async fn handle_handlers(
+    transport: &dyn AnyStreamTransport,
+    microservice: &Microservice,
+    envelope: &Envelope,
+    retry: Option<&Failure>,
+    reader: Option<&Reader>,
+    interceptors: &StreamInterceptors,
+) -> laravel::Result<()> {
     if !envelope.recipients.is_empty() && !envelope.recipients.contains(&microservice.name) {
         return Ok(());
     }
 
     let Some(retry) = retry else {
         for handler in handlers::handlers(microservice, &envelope.name) {
-            run_handler(transport, microservice, envelope, handler, None, reader).await?;
+            run_handler(transport, microservice, envelope, handler, None, reader, interceptors).await?;
         }
         return Ok(());
     };
 
     match handlers::handler(microservice, &envelope.name, &retry.handler_name) {
-        Some(handler) => run_handler(transport, microservice, envelope, handler, Some(retry), reader).await,
+        Some(handler) => {
+            run_handler(transport, microservice, envelope, handler, Some(retry), reader, interceptors).await
+        }
         // renamed since `stream:retry-failures` checked it: kept again rather than lost
         None => {
             let error = laravel::Error::msg(format!(
@@ -214,8 +236,13 @@ async fn run_handler(
     handler: &__Handler,
     retry: Option<&Failure>,
     reader: Option<&Reader>,
+    interceptors: &StreamInterceptors,
 ) -> laravel::Result<()> {
     let name = (handler.function)();
+    // the service's first, then the handler's own
+    let mut around = interceptors.list().to_vec();
+    around.extend((handler.interceptors)());
+    let last = || -> BoxFuture<'_, laravel::Result<()>> { Box::pin(handlers::run(handler, envelope, &microservice.name)) };
     let service = microservice.name.as_str();
     let options = (handler.options)();
     let stream = microservice.declared_stream(&envelope.stream);
@@ -240,7 +267,7 @@ async fn run_handler(
 
     let mut failures = 0;
     loop {
-        let error = match handlers::run(handler, envelope, service).await {
+        let error = match HandleNext::new(envelope, name, &around, &last).run().await {
             Ok(()) => {
                 if options.handle_once {
                     transport.record_handled(service, envelope, name, HANDLED_FOR).await?;

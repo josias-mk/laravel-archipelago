@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::str::FromStr;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use futures_util::future::BoxFuture;
 use laravel::container::{Callback, CallbackResult};
@@ -8,6 +8,7 @@ use laravel::time::ExactDuration;
 use serde_json::Value;
 
 use crate::Microservice;
+use crate::stream::interceptors::AnyStreamInterceptor;
 use crate::stream::{Envelope, Event};
 
 #[doc(hidden)]
@@ -17,6 +18,8 @@ pub struct __Handler {
     pub version: u32,
     pub function: fn() -> &'static str,
     pub options: fn() -> __HandlerOptions,
+    // `#[stream_handler(interceptors = [...])]`: around this handler only, after the service's
+    pub interceptors: fn() -> Vec<Arc<dyn AnyStreamInterceptor>>,
     pub handle: fn(Value, u32) -> BoxFuture<'static, laravel::Result<()>>,
 }
 

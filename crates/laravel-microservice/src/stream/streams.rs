@@ -1,13 +1,15 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use futures_util::future::BoxFuture;
 use laravel::container::Container;
 use tokio::sync::OnceCell;
 
 use crate::Microservice;
 use crate::stream::drivers::{self, AnyConsumer, AnyStreamTransport};
+use crate::stream::interceptors::PublishNext;
 use crate::stream::publishers::AnyPublisher;
-use crate::stream::{Envelope, Published};
+use crate::stream::{Envelope, Published, StreamInterceptors};
 use crate::sync::lock;
 use crate::testing::streams::FakeStreams;
 
@@ -69,7 +71,18 @@ impl Streams {
         !lock(&self.fakes).is_empty()
     }
 
+    // the service's interceptors run around the send, with the fake as with the transport
     pub(crate) async fn publish(&self, envelopes: &[Envelope]) -> Published {
+        let interceptors = match laravel::resolve::<StreamInterceptors>().await {
+            Ok(interceptors) => interceptors,
+            Err(error) => return Published::failed(error),
+        };
+        let last = || -> BoxFuture<'_, Published> { Box::pin(self.send(envelopes)) };
+
+        PublishNext::new(envelopes, interceptors.list(), &last).run().await
+    }
+
+    async fn send(&self, envelopes: &[Envelope]) -> Published {
         let fake = lock(&self.fakes).last().cloned();
         if let Some(fake) = fake {
             for envelope in envelopes {
