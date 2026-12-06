@@ -31,7 +31,7 @@ struct Grants {
 }
 
 // iam: Ada (42) is an analyst, Bob (7) has no role, nobody else exists
-#[answers(intercept = [RejectReplays])]
+#[answers(interceptors = [RejectReplays])]
 async fn grants(message: Grants) -> laravel::Result<Option<Vec<String>>> {
     Ok(match message.user_id {
         42 => Some(vec!["analytics.signups.read".to_owned()]),

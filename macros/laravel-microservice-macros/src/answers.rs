@@ -16,19 +16,19 @@ impl Parse for Args {
         let mut interceptors = Vec::new();
         for option in Punctuated::<Meta, Token![,]>::parse_terminated(input)? {
             match option {
-                Meta::NameValue(option) if option.path.is_ident("intercept") => match option.value {
+                Meta::NameValue(option) if option.path.is_ident("interceptors") => match option.value {
                     Expr::Array(list) => interceptors.extend(list.elems),
                     value => {
                         return Err(syn::Error::new_spanned(
                             value,
-                            "`intercept` takes a list, as in `intercept = [RejectReplays]`",
+                            "`interceptors` takes a list, as in `interceptors = [RejectReplays]`",
                         ));
                     }
                 },
                 option => {
                     return Err(syn::Error::new_spanned(
                         option,
-                        "unknown answers option: expected `intercept = [...]`",
+                        "unknown answers option: expected `interceptors = [...]`",
                     ));
                 }
             }

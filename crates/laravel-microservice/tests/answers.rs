@@ -14,7 +14,7 @@ async fn grants(message: Grants) -> laravel::Result<Option<Vec<String>>> {
     Ok(common::grants(&message))
 }
 
-#[answers(intercept = [RejectReplays])]
+#[answers(interceptors = [RejectReplays])]
 async fn grants_in_one_service(message: GrantsV2) -> laravel::Result<Option<Vec<String>>> {
     Ok(Some(vec![format!("{}.signups.read", message.service)]))
 }
