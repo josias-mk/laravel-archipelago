@@ -438,26 +438,61 @@ Pour un seul handler, le traitement seulement :
 
 ## Traiter en tâche de fond
 
-Un traitement long retient les événements suivants. Confiez-le à la file du service :
+`stream:consume` traite les événements d'un flux l'un après l'autre : un handler long retient les
+suivants. Le handler peut confier son travail à la file du service, par un job de Laravel Rust :
+
+```rust
+// services/analytics/src/jobs/record_signup.rs
+use laravel::model::create;
+use laravel::queue::{Queueable, job};
+
+use crate::models::Signup;
+
+#[derive(Queueable)]
+pub struct RecordSignup {
+    pub user_id: i64,
+}
+
+#[job(tries = 3)]
+impl RecordSignup {
+    async fn handle(self) -> laravel::Result<()> {
+        Signup::first_or_create(Signup::user_id.eq(self.user_id), create!(Signup { .. })).await?;
+
+        Ok(())
+    }
+}
+```
 
 ```rust
 // services/analytics/src/handlers/record_signup.rs
 use common::iam::events::UserRegistered;
-use laravel::model::create;
 use laravel_microservice::stream::stream_handler;
 
-use crate::models::Signup;
+use crate::jobs::RecordSignup;
 
-#[stream_handler(queued, tries = 3)]
+#[stream_handler]
 pub async fn record_signup(event: UserRegistered) -> laravel::Result<()> {
-    Signup::first_or_create(Signup::user_id.eq(event.id), create!(Signup { .. })).await?;
-
-    Ok(())
+    RecordSignup { user_id: event.id }.dispatch().await
 }
 ```
 
-Les options sont celles de `#[listener(queued)]`, et un `queue:work` doit tourner. Une tâche de fond
-peut s'exécuter dans le désordre : ne l'utilisez pas quand l'ordre compte.
+```
+consumer direct        handler record_signup      file de jobs         queue:work
+ │── pull ─► Ada
+ │── record_signup(Ada) ─►│── RecordSignup(Ada) ─►│
+ │── acknowledge(Ada)     │                        │──────────────────►│ RecordSignup(Ada)
+ │── pull ─► Bob, aussitôt
+```
+
+Le handler réussit dès que le job est en file : Ada est confirmée, et Bob passe. Le travail suit alors
+les règles de la file, pas celles du paquet : ses essais, son délai et `failed_jobs` viennent de
+`#[job]`, et `tries`, `on_failure` ou `handle_once` du handler ne le couvrent plus. Les jobs tournent
+dans le désordre : gardez dans le handler ce qui doit suivre l'ordre du flux. Un `queue:work` doit
+tourner. Le paquet n'a pas d'option `queued` : envoyer le job dans le handler montre ce qui quitte les
+règles du flux.
+
+Pour traiter plusieurs événements en même temps sans quitter ces règles, lancez plusieurs
+`stream:consume` du service : le transport leur répartit les événements, sans ordre entre eux.
 
 ## Faire évoluer un événement
 
