@@ -39,6 +39,8 @@ pub fn service(name: &str) -> ApplicationBuilder {
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_env("SERVICE_NAME", name)
         .with_env("RPC_CACHE_CONNECTION", "memory")
+        .with_env("EVENT_STREAM_TRANSPORT_DRIVER", "memory")
+        .with_env("EVENT_STREAM_PUBLISHER_DRIVER", "direct")
         .with_providers(|providers| {
             providers.add(MicroserviceServiceProvider);
         })

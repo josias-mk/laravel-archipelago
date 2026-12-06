@@ -56,10 +56,10 @@ pub(crate) async fn deliver(envelope: &Envelope) -> laravel::Result<()> {
     if !envelope.recipients.is_empty() && !envelope.recipients.contains(&microservice.name) {
         return Ok(());
     }
-    let conduct = OnHandleFailure::parse(&microservice.on_handle_failure).ok_or_else(|| {
+    let conduct = OnHandleFailure::parse(&microservice.consumer_on_failure).ok_or_else(|| {
         laravel::Error::msg(format!(
-            "EVENT_STREAM_ON_HANDLE_FAILURE is `{}`; it takes `block`, `skip` or `defer`",
-            microservice.on_handle_failure
+            "EVENT_STREAM_CONSUMER_ON_FAILURE is `{}`; it takes `block`, `skip` or `defer`",
+            microservice.consumer_on_failure
         ))
     })?;
 
@@ -99,7 +99,7 @@ async fn run(handler: &__Handler, envelope: &Envelope, service: &str) -> laravel
 pub(crate) async fn retry(failure: &Failure) -> Option<laravel::Result<()>> {
     let handler = handlers(&failure.envelope.name)
         .into_iter()
-        .find(|handler| (handler.function)() == failure.handler)?;
+        .find(|handler| (handler.function)() == failure.handler_name)?;
     let service = laravel::config().section::<Microservice>().name.clone();
 
     Some(run(handler, &failure.envelope, &service).await)

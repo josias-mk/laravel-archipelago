@@ -1740,7 +1740,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "laravel-microservice-stream-redis"
+name = "laravel-microservice-stream-publisher-polling"
+version = "0.1.0"
+dependencies = [
+ "laravel-microservice",
+ "laravel-rust",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "laravel-microservice-stream-transport-redis"
 version = "0.1.0"
 dependencies = [
  "laravel-microservice",

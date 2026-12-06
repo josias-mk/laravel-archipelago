@@ -5,13 +5,14 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use laravel::container::Container;
 
-use crate::stream::transports::{Memory, Null};
-use crate::stream::{Consumer, Envelope, Position, StreamStatus, StreamTransport};
+use crate::stream::publishers::{AnyPublisher, Direct};
+use crate::stream::transports::{Discard, Memory};
+use crate::stream::{Consumer, Envelope, Position, Published, Publisher, StreamStatus, StreamTransport};
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 pub(crate) trait AnyStreamTransport: Send + Sync {
-    fn publish<'a>(&'a self, envelope: &'a Envelope) -> BoxFuture<'a, laravel::Result<()>>;
+    fn publish<'a>(&'a self, envelopes: &'a [Envelope]) -> BoxFuture<'a, Published>;
 
     fn consume<'a>(&'a self, consumer: &'a Consumer) -> BoxFuture<'a, laravel::Result<()>>;
 
@@ -25,8 +26,8 @@ pub(crate) trait AnyStreamTransport: Send + Sync {
 }
 
 impl<T: StreamTransport> AnyStreamTransport for T {
-    fn publish<'a>(&'a self, envelope: &'a Envelope) -> BoxFuture<'a, laravel::Result<()>> {
-        Box::pin(StreamTransport::publish(self, envelope))
+    fn publish<'a>(&'a self, envelopes: &'a [Envelope]) -> BoxFuture<'a, Published> {
+        Box::pin(StreamTransport::publish(self, envelopes))
     }
 
     fn consume<'a>(&'a self, consumer: &'a Consumer) -> BoxFuture<'a, laravel::Result<()>> {
@@ -51,9 +52,12 @@ impl<T: StreamTransport> AnyStreamTransport for T {
 }
 
 type Factory = Box<dyn Fn(Container) -> BoxFuture<'static, laravel::Result<Arc<dyn AnyStreamTransport>>> + Send + Sync>;
+type PublisherFactory =
+    Box<dyn Fn(Container) -> BoxFuture<'static, laravel::Result<Arc<dyn AnyPublisher>>> + Send + Sync>;
 
 pub struct StreamDrivers {
     factories: HashMap<String, Factory>,
+    publishers: HashMap<String, PublisherFactory>,
     crates: BTreeSet<String>,
 }
 
@@ -61,11 +65,13 @@ impl Default for StreamDrivers {
     fn default() -> Self {
         let mut drivers = Self {
             factories: HashMap::new(),
+            publishers: HashMap::new(),
             crates: BTreeSet::from(["app".to_owned()]),
         };
         drivers
             .extend("memory", |_| async { Ok(Memory::default()) })
-            .extend("null", |_| async { Ok(Null) });
+            .extend("discard", |_| async { Ok(Discard) })
+            .publisher("direct", |_| async { Ok(Direct) });
 
         drivers
     }
@@ -88,6 +94,29 @@ impl StreamDrivers {
         );
 
         self
+    }
+
+    // EVENT_STREAM_PUBLISHER_DRIVER: how an emitted event leaves the service
+    pub fn publisher<T, F, Fut>(&mut self, name: &str, factory: F) -> &mut Self
+    where
+        T: Publisher,
+        F: Fn(Container) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = laravel::Result<T>> + Send + 'static,
+    {
+        self.publishers.insert(
+            name.to_owned(),
+            Box::new(move |app| {
+                let publisher = factory(app);
+
+                Box::pin(async move { Ok(Arc::new(publisher.await?) as Arc<dyn AnyPublisher>) })
+            }),
+        );
+
+        self
+    }
+
+    pub(crate) fn has_publisher(&self, name: &str) -> bool {
+        self.publishers.contains_key(name)
     }
 
     pub fn discover(&mut self, crate_name: &str) -> &mut Self {
@@ -122,6 +151,20 @@ pub(crate) async fn resolve(app: Container, name: String) -> laravel::Result<Arc
             .factories
             .get(&name)
             .ok_or_else(|| laravel::Error::msg(format!("unknown stream driver: {name}")))?;
+
+        factory(app)
+    };
+
+    make.await
+}
+
+pub(crate) async fn resolve_publisher(app: Container, name: String) -> laravel::Result<Arc<dyn AnyPublisher>> {
+    let make = {
+        let drivers = stream_drivers();
+        let factory = drivers
+            .publishers
+            .get(&name)
+            .ok_or_else(|| laravel::Error::msg(format!("unknown stream publisher: {name}")))?;
 
         factory(app)
     };

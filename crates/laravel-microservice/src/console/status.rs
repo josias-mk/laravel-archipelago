@@ -10,6 +10,7 @@ pub async fn stream_status(microservice: Section<Microservice>, console: &mut Co
     let streams = laravel::resolve::<Streams>().await?;
     let status = streams.transport().await?.status(&microservice.name).await?;
     let failed = streams.failures()?.count().await?;
+    let unsent = streams.publisher().await?.waiting().await?;
     let unknown = || "unknown".to_owned();
 
     console.table(
@@ -19,6 +20,7 @@ pub async fn stream_status(microservice: Section<Microservice>, console: &mut Co
             "Being handled",
             "Tries of the oldest",
             "Failed",
+            "Not yet sent",
         ],
         [[
             microservice.name.clone(),
@@ -30,6 +32,7 @@ pub async fn stream_status(microservice: Section<Microservice>, console: &mut Co
                 .and_then(|status| status.oldest_tries)
                 .map_or_else(|| "-".to_owned(), |tries| tries.to_string()),
             failed.to_string(),
+            unsent.map_or_else(|| "-".to_owned(), |unsent| unsent.to_string()),
         ]],
     );
 

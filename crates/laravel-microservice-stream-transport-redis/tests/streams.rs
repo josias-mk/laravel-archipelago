@@ -9,10 +9,10 @@ use laravel::container::Inject;
 use laravel::redis::client::streams::{StreamPendingReply, StreamRangeReply};
 use laravel::redis::{self, Connection};
 use laravel::testing::prelude::*;
-use laravel_microservice::stream::{Event, stream_handler};
+use laravel_microservice::stream::{Event, Published, StreamTransport, stream_handler};
 use laravel_microservice::testing::streams;
 use laravel_microservice::{MicroserviceServiceProvider, RegistrarExt};
-use laravel_microservice_stream_redis::RedisStreamServiceProvider;
+use laravel_microservice_stream_transport_redis::{RedisStream, RedisStreamServiceProvider, RedisStreamTransport};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
@@ -96,9 +96,11 @@ impl Bench {
             .with_envs([
                 ("SERVICE_NAME", name),
                 ("DATABASE_URL", "sqlite::memory:"),
-                ("EVENT_STREAM_DRIVER", "redis"),
-                ("EVENT_STREAM_KEY", self.key.as_str()),
-                ("EVENT_STREAM_BLOCK", "1"),
+                ("EVENT_STREAM_TRANSPORT_DRIVER", "redis"),
+                // these tests are about the transport: the event leaves at the commit, without an outbox
+                ("EVENT_STREAM_PUBLISHER_DRIVER", "direct"),
+                ("EVENT_STREAM_TRANSPORT_REDIS_KEY", self.key.as_str()),
+                ("EVENT_STREAM_CONSUMER_WAIT_TIME", "1"),
             ])
             .with_envs(envs)
             .with_providers(|providers| {
@@ -247,6 +249,68 @@ async fn ada_is_written_as_the_documented_entry() -> laravel::Result<()> {
     bench.clean(&iam).await
 }
 
+// several events of one stream, sent through the transport of the service in one call
+async fn publish(iam: &Application, user_ids: &[i64]) -> laravel::Result<Published> {
+    let user_ids = user_ids.to_vec();
+
+    iam.scope(async move || -> laravel::Result<Published> {
+        let envelopes = user_ids
+            .into_iter()
+            .map(|user_id| streams::envelope(&UserRegistered { user_id }))
+            .collect::<laravel::Result<Vec<_>>>()?;
+        let transport = RedisStreamTransport::new(laravel::config().section::<RedisStream>().clone());
+
+        Ok(transport.publish(&envelopes).await)
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_batch_reaches_redis_in_order_with_the_entry_ids_redis_gave() -> laravel::Result<()> {
+    let mut bench = Bench::new();
+    let iam = bench.service("iam", []).await?;
+
+    let published = publish(&iam, &[42, 7, 9]).await?;
+
+    assert!(published.error.is_none(), "{:?}", published.error);
+    let entries = entries(&iam, &bench.key).await?;
+    let user_ids: Vec<Value> = entries
+        .ids
+        .iter()
+        .map(|entry| {
+            let envelope: Value =
+                serde_json::from_str(&entry.get::<String>("envelope").expect("an envelope field")).expect("JSON");
+            envelope["payload"]["user_id"].clone()
+        })
+        .collect();
+    assert_eq!(user_ids, [json!(42), json!(7), json!(9)]);
+    let positions: Vec<Option<String>> = entries.ids.iter().map(|entry| Some(entry.id.clone())).collect();
+    assert_eq!(
+        published.positions, positions,
+        "each event keeps the entry ID Redis gave it"
+    );
+
+    bench.clean(&iam).await
+}
+
+#[tokio::test]
+async fn a_batch_redis_refuses_sends_nothing_after_the_refusal() -> laravel::Result<()> {
+    let mut bench = Bench::new();
+    let iam = bench.service("iam", []).await?;
+    let key = bench.key.clone();
+    // the key holds something else than a stream: Redis refuses the first event
+    iam.scope(async move || -> laravel::Result<()> { shared()?.command("SET").arg(&key).arg("not a stream").await })
+        .await?;
+
+    let published = publish(&iam, &[42, 7]).await?;
+
+    assert!(published.positions.is_empty());
+    let error = published.error.expect("Redis refuses").to_string();
+    assert!(error.contains("WRONGTYPE"), "{error}");
+
+    bench.clean(&iam).await
+}
+
 #[tokio::test]
 async fn notifications_and_analytics_each_read_every_registration_even_those_before_them() -> laravel::Result<()> {
     let mut bench = Bench::new();
@@ -296,7 +360,7 @@ async fn with_skip_ada_is_acknowledged_and_dropped() -> laravel::Result<()> {
     let mut bench = Bench::new();
     let iam = bench.service("iam", []).await?;
     let analytics = bench
-        .service("analytics", [("EVENT_STREAM_ON_HANDLE_FAILURE", "skip")])
+        .service("analytics", [("EVENT_STREAM_CONSUMER_ON_FAILURE", "skip")])
         .await?;
     let recorded = signups(&analytics).await?;
     recorded.down_for(42, u32::MAX);
@@ -320,7 +384,7 @@ async fn with_defer_ada_is_noted_in_redis_then_retried_alone() -> laravel::Resul
     let mut bench = Bench::new();
     let iam = bench.service("iam", []).await?;
     let analytics = bench
-        .service("analytics", [("EVENT_STREAM_ON_HANDLE_FAILURE", "defer")])
+        .service("analytics", [("EVENT_STREAM_CONSUMER_ON_FAILURE", "defer")])
         .await?;
     let recorded = signups(&analytics).await?;
     recorded.down_for(42, 1);
@@ -352,10 +416,10 @@ async fn with_defer_ada_is_noted_in_redis_then_retried_alone() -> laravel::Resul
         .await?;
     assert_eq!(members.len(), 1);
     assert!(members[0].starts_with(&format!("{ada_id}:")), "{members:?}");
-    assert!(note["handler"].ends_with("::record_signup"), "{note:?}");
+    assert!(note["handler_name"].ends_with("::record_signup"), "{note:?}");
     assert_eq!(serde_json::from_str::<Value>(&note["envelope"])?, ada);
-    assert_eq!(note["error"], "the analytics database is down");
-    assert_eq!(note["attempts"], "1");
+    assert_eq!(note["last_error"], "the analytics database is down");
+    assert_eq!(note["failure_count"], "1");
     assert_eq!(note["first_failed_at"], note["last_failed_at"]);
 
     analytics.command("stream:retry all").await.assert_successful();
@@ -370,32 +434,32 @@ async fn with_defer_ada_is_noted_in_redis_then_retried_alone() -> laravel::Resul
 }
 
 #[tokio::test]
-async fn ada_failing_twice_keeps_one_note_with_two_attempts() -> laravel::Result<()> {
+async fn ada_failing_twice_keeps_one_note_with_two_failures() -> laravel::Result<()> {
     let mut bench = Bench::new();
     let analytics = bench
-        .service("analytics", [("EVENT_STREAM_ON_HANDLE_FAILURE", "defer")])
+        .service("analytics", [("EVENT_STREAM_CONSUMER_ON_FAILURE", "defer")])
         .await?;
     signups(&analytics).await?.down_for(42, u32::MAX);
     let index = format!("microservice:failed:{}", bench.services[0]);
 
-    let (count, attempts) = analytics
+    let (count, failure_count) = analytics
         .scope(async move || -> laravel::Result<(u64, String)> {
             let ada = streams::envelope(&UserRegistered { user_id: 42 })?;
             streams::receive(&ada).await?;
             streams::receive(&ada).await?;
             let redis = shared()?;
             let members: Vec<String> = redis.command("ZRANGE").arg(&index).arg(0).arg(-1).await?;
-            let attempts = redis
+            let failure_count = redis
                 .command("HGET")
                 .arg(format!("{index}:{}", members[0]))
-                .arg("attempts")
+                .arg("failure_count")
                 .await?;
 
-            Ok((members.len() as u64, attempts))
+            Ok((members.len() as u64, failure_count))
         })
         .await?;
 
-    assert_eq!((count, attempts.as_str()), (1, "2"));
+    assert_eq!((count, failure_count.as_str()), (1, "2"));
 
     bench.clean(&analytics).await
 }
@@ -419,17 +483,17 @@ async fn a_renamed_handler_is_reported_and_its_note_stays() -> laravel::Result<(
                 let _: u64 = redis
                     .command("HSET")
                     .arg(&note)
-                    .arg("handler")
+                    .arg("handler_name")
                     .arg("analytics::handlers::old_record_signup")
                     .arg("envelope")
                     .arg(serde_json::to_string(&ada)?)
-                    .arg("error")
+                    .arg("last_error")
                     .arg("the analytics database is down")
                     .arg("first_failed_at")
                     .arg("2026-12-04T10:12:03Z")
                     .arg("last_failed_at")
                     .arg("2026-12-04T10:12:03Z")
-                    .arg("attempts")
+                    .arg("failure_count")
                     .arg(1)
                     .await?;
                 let _: u64 = redis.command("ZADD").arg(&index).arg(1).arg(&member).await?;
@@ -478,7 +542,9 @@ async fn one_retry_at_a_time() -> laravel::Result<()> {
 async fn what_a_vanished_instance_left_is_taken_over() -> laravel::Result<()> {
     let mut bench = Bench::new();
     let iam = bench.service("iam", []).await?;
-    let analytics = bench.service("analytics", [("EVENT_STREAM_CLAIM_AFTER", "0")]).await?;
+    let analytics = bench
+        .service("analytics", [("EVENT_STREAM_CONSUMER_LEASE_TIME", "0")])
+        .await?;
     let group = bench.services[1].clone();
     emit(&iam, &[42]).await?;
     // an instance reads Ada, then vanishes before acknowledging her
@@ -608,9 +674,9 @@ async fn a_single_reader_keeps_ada_before_carla_across_a_crash() -> laravel::Res
     let mut bench = Bench::new();
     let iam = bench.service("iam", []).await?;
     let alone = [
-        ("EVENT_STREAM_SINGLE_READER", "true"),
-        ("EVENT_STREAM_SINGLE_READER_LEASE", "1"),
-        ("EVENT_STREAM_BACKOFF", "0"),
+        ("EVENT_STREAM_CONSUMER_SINGLE", "true"),
+        ("EVENT_STREAM_CONSUMER_LEASE_TIME", "1"),
+        ("EVENT_STREAM_CONSUMER_BACKOFF_TIMES", "0"),
     ];
     let analytics = bench.service("analytics", alone).await?;
     let group = bench.services[1].clone();
@@ -642,8 +708,8 @@ async fn a_second_process_waits_while_the_first_reads_then_takes_over() -> larav
     let mut bench = Bench::new();
     let iam = bench.service("iam", []).await?;
     let alone = [
-        ("EVENT_STREAM_SINGLE_READER", "true"),
-        ("EVENT_STREAM_SINGLE_READER_LEASE", "1"),
+        ("EVENT_STREAM_CONSUMER_SINGLE", "true"),
+        ("EVENT_STREAM_CONSUMER_LEASE_TIME", "1"),
     ];
     let first = bench.service("analytics", alone).await?;
     let name = bench.services[1].clone();
@@ -672,12 +738,12 @@ async fn a_second_process_waits_while_the_first_reads_then_takes_over() -> larav
 async fn several_readers_never_take_what_a_living_one_holds() -> laravel::Result<()> {
     let mut bench = Bench::new();
     let iam = bench.service("iam", []).await?;
-    let quick_claim = [("EVENT_STREAM_CLAIM_AFTER", "1")];
-    let first = bench.service("analytics", quick_claim).await?;
+    let short_lease = [("EVENT_STREAM_CONSUMER_LEASE_TIME", "1")];
+    let first = bench.service("analytics", short_lease).await?;
     let name = bench.services[1].clone();
-    let second = bench.instance(&name, quick_claim).await?;
+    let second = bench.instance(&name, short_lease).await?;
     let (by_first, by_second) = (signups(&first).await?, signups(&second).await?);
-    // recording Ada takes three times as long as the claim delay
+    // recording Ada takes three times as long as the lease
     by_first.slow_for(42, Duration::from_secs(3));
     by_second.slow_for(42, Duration::from_secs(3));
 
@@ -704,7 +770,9 @@ async fn the_wait_between_tries_follows_the_setting() -> laravel::Result<()> {
     let mut bench = Bench::new();
     let iam = bench.service("iam", []).await?;
     // with the default 2, 4 then 8 s, three failures would take 14 s: longer than `eventually` waits
-    let analytics = bench.service("analytics", [("EVENT_STREAM_BACKOFF", "0")]).await?;
+    let analytics = bench
+        .service("analytics", [("EVENT_STREAM_CONSUMER_BACKOFF_TIMES", "0")])
+        .await?;
     let recorded = signups(&analytics).await?;
     recorded.down_for(42, 3);
     emit(&iam, &[42, 7]).await?;
@@ -720,7 +788,7 @@ async fn the_wait_between_tries_follows_the_setting() -> laravel::Result<()> {
 async fn an_unreachable_redis_doesnt_stop_consume() -> laravel::Result<()> {
     let mut bench = Bench::new();
     let analytics = bench
-        .service("analytics", [("EVENT_STREAM_CONNECTION", "down")])
+        .service("analytics", [("EVENT_STREAM_TRANSPORT_REDIS_CONNECTION", "down")])
         .await?;
 
     let consumer = consume(&analytics);

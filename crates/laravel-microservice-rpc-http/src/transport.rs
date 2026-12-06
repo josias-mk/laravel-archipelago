@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use laravel::http::client::{self, Error as ClientError};
+use laravel_microservice::Microservice;
 use laravel_microservice::rpc::{Call, RpcTransport, Unavailable};
 use serde_json::{Value, json};
 
@@ -10,14 +11,23 @@ use crate::signature::sign;
 
 pub struct HttpTransport {
     config: RpcHttp,
+    timeout: Duration,
     breaker: Breaker,
 }
 
 impl HttpTransport {
-    pub fn new(config: RpcHttp) -> Self {
-        let breaker = Breaker::new(config.breaker_failures, Duration::from(config.breaker_open));
+    // RPC_TIMEOUT, RPC_BREAKER_FAILURE_COUNT and RPC_BREAKER_OPEN_TIME are the core's, for every call driver
+    pub fn new(config: RpcHttp, microservice: &Microservice) -> Self {
+        let breaker = Breaker::new(
+            microservice.rpc_breaker_failure_count,
+            Duration::from(microservice.rpc_breaker_open_time),
+        );
 
-        Self { config, breaker }
+        Self {
+            config,
+            timeout: Duration::from(microservice.rpc_timeout),
+            breaker,
+        }
     }
 }
 
@@ -41,7 +51,7 @@ impl RpcTransport for HttpTransport {
             .header("x-rpc-context", context)
             .header("x-rpc-signature", signature)
             .body(body, "application/json")
-            .timeout(self.config.timeout)
+            .timeout(self.timeout)
             .await;
 
         let response = match response {

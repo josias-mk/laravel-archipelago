@@ -15,4 +15,6 @@ pub use foundation::{Interceptors, WithInterceptors};
 pub mod __private {
     pub use inventory;
     pub use serde_json;
+
+    pub use crate::config::backoff_times;
 }

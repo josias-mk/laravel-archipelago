@@ -250,7 +250,8 @@ use laravel_microservice::stream::{Event, stream_handler};
 use crate::mail::Welcome;
 use crate::models::Notification;
 
-#[stream_handler]
+// sa table accepte une seconde ligne pour Ada : une seconde livraison est écartée
+#[stream_handler(handle_once)]
 pub async fn send_welcome(event: UserRegistered) -> laravel::Result<()> {
     let user = UserShadow::find_or_fail(event.id).await?;
     let notification = create!(Notification {

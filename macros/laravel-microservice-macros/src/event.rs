@@ -2,7 +2,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{DeriveInput, ExprPath, LitInt, LitStr};
 
-const OPTIONS: &str = "`name = \"...\"`, `version = 2`, `upcast = function`, `stream = \"...\"` or `reliable_publish`";
+const OPTIONS: &str = "`name = \"...\"`, `version = 2`, `upcast = function` or `stream = \"...\"`";
 
 pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let ident = &input.ident;
@@ -14,7 +14,6 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut version: Option<LitInt> = None;
     let mut upcast: Option<ExprPath> = None;
     let mut stream: Option<LitStr> = None;
-    let mut reliable_publish = false;
     for attribute in input
         .attrs
         .iter()
@@ -29,8 +28,6 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 upcast = Some(meta.value()?.parse()?);
             } else if meta.path.is_ident("stream") {
                 stream = Some(meta.value()?.parse()?);
-            } else if meta.path.is_ident("reliable_publish") {
-                reliable_publish = true;
             } else {
                 return Err(meta.error(format!("unknown event option: expected {OPTIONS}")));
             }
@@ -69,7 +66,6 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             const NAME: &'static str = #name;
             const VERSION: u32 = #version;
             const STREAM: &'static str = #stream;
-            const RELIABLE_PUBLISH: bool = #reliable_publish;
 
             #upcast
         }

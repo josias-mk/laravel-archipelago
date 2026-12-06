@@ -12,7 +12,8 @@ un nom, l'adresse de ceux qu'il appelle et un Redis commun.
 # services/analytics/Cargo.toml, sous [dependencies]
 laravel-microservice = "0.1"
 laravel-microservice-rpc-http = "0.1"
-laravel-microservice-stream-redis = "0.1"
+laravel-microservice-stream-transport-redis = "0.1"
+laravel-microservice-stream-publisher-polling = "0.1"
 common = { path = "../../common" }
 ```
 
@@ -27,7 +28,8 @@ use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
 use laravel_microservice::MicroserviceServiceProvider;
 use laravel_microservice_rpc_http::RpcHttpServiceProvider;
-use laravel_microservice_stream_redis::StreamRedisServiceProvider;
+use laravel_microservice_stream_publisher_polling::PollingPublisherServiceProvider;
+use laravel_microservice_stream_transport_redis::RedisStreamServiceProvider;
 
 use crate::config::microservice::microservice;
 
@@ -36,7 +38,8 @@ pub fn configure() -> ApplicationBuilder {
         .with_providers(|providers| {
             providers.add(MicroserviceServiceProvider);
             providers.add(RpcHttpServiceProvider);
-            providers.add(StreamRedisServiceProvider);
+            providers.add(RedisStreamServiceProvider);
+            providers.add(PollingPublisherServiceProvider);
             providers.add(FoundationServiceProvider);
         })
         .with_config(microservice)
@@ -45,6 +48,23 @@ pub fn configure() -> ApplicationBuilder {
 
 `FoundationServiceProvider` vient de [`common`](/fr/talk/common#ce-que-foundation-ajoute) : il ajoute
 à chaque service ce que tous partagent.
+
+`PollingPublisherServiceProvider` envoie les événements émis par une outbox, le choix par défaut. Ses
+tables viennent de deux lignes que le service met chacune seule dans une de ses migrations, comme
+`laravel::cache::tables!();` :
+
+```rust
+// services/analytics/database/migrations/2026_12_05_000000_create_event_stream_publications_table.rs
+laravel_microservice_stream_publisher_polling::publications_table!();
+```
+
+```rust
+// services/analytics/database/migrations/2026_12_05_000001_create_event_stream_publication_relays_table.rs
+laravel_microservice_stream_publisher_polling::relays_table!();
+```
+
+Un service qui envoie avec `EVENT_STREAM_PUBLISHER_DRIVER=direct` n'ajoute ni la bibliothèque, ni ces
+lignes.
 
 ## La configuration
 
@@ -116,10 +136,8 @@ IAM_HOST=http://127.0.0.1:8001
 RPC_SECRET=un-long-secret-partage
 GATEWAY_SECRET=un-autre-long-secret
 SHARED_REDIS_URL=redis://127.0.0.1:6379/5
-EVENT_STREAM_DRIVER=redis
-EVENT_STREAM_ON_HANDLE_FAILURE=defer
-# record_signup porte la marque handle_once
-EVENT_STREAM_HANDLE_ONCE=true
+EVENT_STREAM_TRANSPORT_DRIVER=redis
+EVENT_STREAM_CONSUMER_ON_FAILURE=defer
 ```
 
 `SERVICE_NAME` est le nom que les autres utilisent. Il apparaît dans l'adresse de ses messages

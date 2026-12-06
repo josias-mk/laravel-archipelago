@@ -25,7 +25,7 @@ use laravel_microservice::stream::Event;
 use serde::{Deserialize, Serialize};
 
 #[derive(Event, Clone, Serialize, Deserialize)]
-#[event(name = "iam.user.registered", reliable_publish)]
+#[event(name = "iam.user.registered")]
 pub struct UserRegistered {
     pub id: i64,
 }
@@ -35,9 +35,8 @@ L'événement ne porte que l'identifiant. Un service qui a besoin du nom ou de l
 sa [copie](/fr/talk/copies), tenue à jour, au lieu de les recopier depuis un événement qui peut être
 traité longtemps après.
 
-`reliable_publish` le garde en base avant l'envoi, pour qu'aucune inscription ne se perde : `iam`
-met donc `EVENT_STREAM_RELIABLE_PUBLISH=true` dans son `.env`
-([ce que le paquet garantit](#ce-que-le-paquet-garantit)).
+Par défaut, l'événement est écrit en base avec l'inscription, puis envoyé par `stream:publish` : aucune
+inscription ne se perd ([ce que le paquet garantit](#ce-que-le-paquet-garantit)).
 
 ## iam annonce
 
@@ -156,7 +155,7 @@ L'événement ne part qu'une fois la transaction validée, et jamais si elle est
 événement de Laravel Rust attend la validation avant ses `#[listener]`. Hors d'une transaction,
 il part tout de suite : ce qui a été écrit avant `emit` l'est déjà.
 
-## analytics compte
+## analytics note chaque inscription
 
 ```rust
 // services/analytics/database/migrations/2026_12_02_000000_create_signups_table.rs
@@ -207,10 +206,9 @@ use laravel_microservice::stream::stream_handler;
 
 use crate::models::Signup;
 
-// une inscription ne doit pas être comptée deux fois
-#[stream_handler(handle_once)]
+// une seconde livraison d'Ada trouve sa ligne et n'en écrit pas d'autre
+#[stream_handler]
 pub async fn record_signup(event: UserRegistered) -> laravel::Result<()> {
-    // relue après l'oubli de handle_once (7 jours), la ligne existe déjà
     Signup::first_or_create(Signup::user_id.eq(event.id), create!(Signup { .. })).await?;
 
     Ok(())
@@ -222,13 +220,12 @@ pub async fn record_signup(event: UserRegistered) -> laravel::Result<()> {
 pub mod handlers;
 ```
 
-La marque [`handle_once`](#ce-que-le-paquet-garantit) demande `EVENT_STREAM_HANDLE_ONCE=true` dans
-le service. La fonction est reliée à l'événement par le type de son argument. Elle peut aussi demander des
+La fonction est reliée à l'événement par le type de son argument. Elle peut aussi demander des
 services avec `Inject<T>`, comme un `#[listener]`. Comme eux, les fonctions de la bibliothèque `app`
 du service sont trouvées toutes seules ; une autre bibliothèque ajoute les siennes avec
 `app.stream().discover(env!("CARGO_CRATE_NAME"))` dans son fournisseur.
 
-Le contrôleur lit ce qu'`analytics` a compté, pour un utilisateur qui en a la
+Le contrôleur lit ce qu'`analytics` a noté, pour un utilisateur qui en a la
 [permission](/fr/talk/calls#analytics-verifie-l-identite-et-la-permission) :
 
 ```rust
@@ -276,40 +273,65 @@ pilote : avec Redis, ils se partagent les événements et l'ordre n'est plus gar
 
 ## Ce que le paquet garantit
 
-**Un événement part après la validation de la transaction, jamais si elle est annulée.** Un événement
-qui porte `reliable_publish` est aussi gardé en base, ce qui permet de le renvoyer après une panne.
+**Un événement part après le commit de la transaction, jamais si elle est annulée, et ne se perd
+pas.** C'est le rôle du publisher, choisi par `EVENT_STREAM_PUBLISHER_DRIVER`. Les données et
+l'événement doivent être écrits ensemble : sinon une inscription peut exister sans jamais être
+annoncée, ou être annoncée sans exister.
 
-Le réglage est double, comme `handle_once` : l'événement porte la marque, et le service met
-`EVENT_STREAM_RELIABLE_PUBLISH=true` (désactivé par défaut), ce qui crée la table `event_stream_publications`.
-Un événement sans la marque n'y est jamais écrit : il est perdu si le processus s'arrête, ou si Redis
-ne répond pas, entre la validation et l'envoi. Un événement marqué, émis par un service dont la variable
-est fausse, fait échouer `emit()` : il se croirait protégé sans l'être.
+**`polling` (défaut)** suit le motif *transactional outbox* : `emit()` écrit l'événement dans la table
+`event_stream_publications` (l'outbox), dans la même transaction que les données. La commande
+`stream:publish`, à faire tourner comme `queue:work`, lit l'outbox dans l'ordre d'écriture et envoie
+chaque événement au transport (le *polling publisher* de microservices.io) :
 
-Un événement marqué est écrit dans `event_stream_publications`, dans la même transaction que les données,
-avec `published_at` vide. Une fois l'événement envoyé, `published_at` et `stream_id` (l'identifiant de
-l'entrée dans Redis) sont remplis :
+```
+iam : transaction { INSERT users (Ada) ; INSERT event_stream_publications (Ada inscrite) } → COMMIT
+stream:publish : pour chaque flux qui a des événements en attente
+  prend le flux, si aucun autre stream:publish ne le tient ; sinon il passe
+  lit jusqu'à 100 événements du flux, dans l'ordre de `id`, et les envoie en un lot
+  envoyés      → published_at, stream_position (la place donnée par le serveur), en une écriture
+  premier raté → failure_count + 1, last_error ; ceux qui le suivent restent derrière lui ;
+                 nouvel essai après les attentes de EVENT_STREAM_PUBLISHER_POLLING_BACKOFF_TIMES
+  rend le flux
+outbox vide  → pause de EVENT_STREAM_PUBLISHER_POLLING_SLEEP_TIME (3 s), comme `queue:work --sleep`
+```
 
-| Après la validation | La ligne | Pour le renvoyer |
-|---|---|---|
-| envoi réussi | `published_at` et `stream_id` remplis | inutile |
-| envoi raté | `published_at` vide, `attempts` et `last_error` à jour | `stream:retry --publications` |
-| processus arrêté avant l'envoi | `published_at` vide | `stream:retry --publications` |
+Plusieurs `stream:publish` peuvent tourner, sur plusieurs machines : un seul envoie un flux donné à la
+fois. Celui qui le tient est noté dans la base de l'outbox (table `event_stream_publication_relays`), ou
+dans Redis avec `EVENT_STREAM_PUBLISHER_POLLING_LEASE_DRIVER=redis`. Un lot qui n'a pas de réponse du
+serveur en `EVENT_STREAM_PUBLISHER_POLLING_TIMEOUT` (30 s) compte comme raté. Un `stream:publish` qui
+meurt en plein lot garde son flux au plus le double (60 s), puis un autre le reprend.
 
-Toute ligne dont `published_at` est vide est un envoi à refaire : `stream:failed --publications` les
-liste. Si le processus s'arrête entre l'envoi et la mise à jour de la ligne, l'événement repart une
-seconde fois avec le même `id` dans son enveloppe : un handler `handle_once` l'ignore, les autres
-doivent supporter de le recevoir deux fois. Quand seul le dernier état compte, un ancien événement
-renvoyé peut écraser une valeur plus récente.
+`polling`, sa commande et ses tables viennent de la bibliothèque
+`laravel-microservice-stream-publisher-polling` : le service ajoute son fournisseur et
+[deux lignes de migration](/fr/understand/service#les-fournisseurs).
 
-Les lignes publiées restent : `stream:prune-publications` retire les anciennes. Le paquet ne planifie
-[aucune de ces commandes](/fr/run/streams#planifier).
+Un événement part donc au plus `EVENT_STREAM_PUBLISHER_POLLING_SLEEP_TIME` après son commit. Si `stream:publish` ne
+tourne pas, rien ne part : `stream:status` affiche les publications en attente. Si le processus s'arrête
+entre l'envoi et la mise à jour de la ligne, l'événement repart une seconde fois avec le même `id`
+dans son enveloppe : un handler `handle_once` l'ignore, les autres doivent supporter de le recevoir
+deux fois.
+
+**`direct`** envoie l'événement juste après le commit, sans outbox, comme laravel-streamer. Il ne
+demande ni table, ni `stream:publish`. Mais si le processus s'arrête ou si le transport ne répond pas
+entre le commit et l'envoi, l'événement est perdu : Laravel Rust garde ses rappels après commit en
+mémoire.
+
+Un autre publisher se branche par une bibliothèque : voir [écrire un pilote](/fr/extend/driver).
+
+Les lignes envoyées restent : `stream:prune-publications` retire celles de plus de 7 jours. Le paquet ne
+planifie [aucune commande](/fr/run/streams#planifier).
 
 **Traiter une seule fois, à la demande.** Le flux peut livrer deux fois le même événement après un
 arrêt. Un handler marqué `#[stream_handler(handle_once)]` ne le traite qu'une fois : le paquet ouvre
 une transaction autour de lui et y écrit une ligne dans `event_stream_consumptions`. À la seconde livraison,
 la ligne existe et le handler n'est pas appelé. S'il échoue, la ligne est annulée avec le reste.
 
-La marque demande `EVENT_STREAM_HANDLE_ONCE=true`. Elle couvre ce que le handler écrit dans sa base,
+C'est le cas de [`send_welcome`](/fr/talk/copies#notifications-ecrit-au-nouvel-inscrit) de `notifications` :
+sa table `notifications` accepte une seconde ligne pour Ada, et une seconde livraison enverrait un second
+mail. Avec la marque, la seconde livraison est écartée. `record_signup` n'en a pas besoin : sa table refuse
+une seconde ligne pour Ada.
+
+La marque demande `EVENT_STREAM_CONSUMER_HANDLE_ONCE=true`. Elle couvre ce que le handler écrit dans sa base,
 et les jobs qu'il met en file, qui attendent la validation. Elle ne couvre pas un appel à un autre
 service. Un handler sans la marque doit supporter de recevoir deux fois le même événement.
 
@@ -331,7 +353,7 @@ use laravel_microservice::stream::stream_handler;
 
 use crate::models::Signup;
 
-#[stream_handler(handle_once, queued, tries = 3)]
+#[stream_handler(queued, tries = 3)]
 pub async fn record_signup(event: UserRegistered) -> laravel::Result<()> {
     Signup::first_or_create(Signup::user_id.eq(event.id), create!(Signup { .. })).await?;
 

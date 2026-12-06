@@ -3,31 +3,19 @@ use std::collections::BTreeMap;
 use uuid::Uuid;
 
 use crate::Microservice;
+use crate::stream::publishers::send;
 use crate::stream::streams::Streams;
 use crate::stream::{Envelope, Event};
 
 pub(crate) async fn emit<E: Event>(event: E, recipients: Vec<String>) -> laravel::Result<()> {
-    if E::RELIABLE_PUBLISH {
-        let reliable_publish = laravel::config().section::<Microservice>().reliable_publish;
-
-        return Err(laravel::Error::msg(if reliable_publish {
-            format!("{} is marked reliable_publish, which isn't available yet", E::NAME)
-        } else {
-            format!(
-                "{} is marked reliable_publish, but EVENT_STREAM_RELIABLE_PUBLISH is false: it wouldn't be kept",
-                E::NAME
-            )
-        }));
+    let envelope = envelope(&event, recipients)?;
+    let streams = laravel::resolve::<Streams>().await?;
+    if streams.faked() {
+        return laravel::db::after_commit(move || async move { send(&[envelope]).await.into_result().map(drop) })
+            .await;
     }
 
-    let envelope = envelope(&event, recipients)?;
-
-    laravel::db::after_commit(move || async move {
-        let streams = laravel::resolve::<Streams>().await?;
-
-        streams.publish(&envelope).await
-    })
-    .await
+    streams.publisher().await?.emit(envelope).await
 }
 
 pub(crate) fn envelope<E: Event>(event: &E, recipients: Vec<String>) -> laravel::Result<Envelope> {

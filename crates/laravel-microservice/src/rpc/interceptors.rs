@@ -73,7 +73,7 @@ impl RpcInterceptor for RejectReplays {
         let Some(id) = call.headers.get("call-id") else {
             laravel::abort!(403);
         };
-        // twice RPC_SIGNATURE_TTL's default: past it, the signature is refused anyway...
+        // twice RPC_HTTP_SIGNATURE_TTL's default: past it, the signature is refused anyway...
         if !cache::add(&format!("microservice:call-id:{id}"), true, 60.seconds()).await? {
             laravel::abort!(403);
         }

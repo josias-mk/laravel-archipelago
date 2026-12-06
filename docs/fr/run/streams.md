@@ -3,6 +3,20 @@
 À la fin de cette page, vous savez ce qui grossit et comment le nettoyer, ce que devient un
 événement dont le handler échoue, comment relire et comment archiver.
 
+## Les processus à faire tourner
+
+Comme `queue:work` pour les jobs, chaque service fait tourner des commandes longues, sous un
+gestionnaire de processus :
+
+| Commande | Quand | Rôle |
+|---|---|---|
+| `stream:publish` | avec `EVENT_STREAM_PUBLISHER_DRIVER=polling` (le défaut) | envoie ce que le service a émis, depuis l'outbox |
+| `stream:consume` | si le service lit des événements | les remet à ses handlers |
+
+Sans `stream:publish`, les événements restent dans l'outbox : `stream:status` les compte dans « Not yet
+sent ». Arrêté par Ctrl+C, `stream:publish` finit le passage en cours, comme `queue:work` finit ses
+jobs.
+
 ## Planifier
 
 Le paquet ne planifie rien lui-même, et rien n'est effacé tout seul. Ajoutez à chaque service les
@@ -14,12 +28,11 @@ use laravel::schedule::{self, Schedule};
 
 #[schedule::tasks]
 fn stream_maintenance(schedule: &mut Schedule) {
-    // avec EVENT_STREAM_RELIABLE_PUBLISH=true
-    schedule.command("stream:retry --publications").every_minute();
+    // avec EVENT_STREAM_PUBLISHER_DRIVER=polling (le défaut)
     schedule.command("stream:prune-publications").daily();
-    // avec EVENT_STREAM_HANDLE_ONCE=true
+    // avec EVENT_STREAM_CONSUMER_HANDLE_ONCE=true
     schedule.command("stream:prune-consumptions").daily();
-    // avec EVENT_STREAM_ON_HANDLE_FAILURE=defer
+    // avec EVENT_STREAM_CONSUMER_ON_FAILURE=defer
     schedule.command("stream:flush --hours=168").daily();
     // toujours
     schedule.command("stream:trim").daily();
@@ -28,8 +41,7 @@ fn stream_maintenance(schedule: &mut Schedule) {
 
 | Commande | Ce qu'elle évite |
 |---|---|
-| `stream:retry --publications` | un envoi raté ou interrompu jamais repris |
-| `stream:prune-publications` | une table d'événements sans fin |
+| `stream:prune-publications` | une outbox sans fin |
 | `stream:prune-consumptions` | une table de traitements sans fin |
 | `stream:flush --hours=168` | des échecs notés gardés sans fin |
 | `stream:trim` | un flux qui remplit la mémoire de Redis |
@@ -50,9 +62,9 @@ Chaque service choisit sa conduite, pour chaque flux qu'il lit.
 
 Prenez `block` quand l'ordre compte, ou quand un service pas encore redéployé doit attendre un
 événement qu'il ne sait pas encore lire. Si le service tourne en plusieurs processus, ou peut
-redémarrer pendant qu'un événement bloque, ajoutez `EVENT_STREAM_SINGLE_READER=true` : sans lui,
+redémarrer pendant qu'un événement bloque, ajoutez `EVENT_STREAM_CONSUMER_SINGLE=true` : sans lui,
 l'ordre n'est pas garanti entre les processus. L'attente entre deux essais se règle par
-`EVENT_STREAM_BACKOFF`, et `stream:status` affiche combien de fois l'événement bloquant a été essayé.
+`EVENT_STREAM_CONSUMER_BACKOFF_TIMES`, et `stream:status` affiche combien de fois l'événement bloquant a été essayé.
 
 ### Avec `defer`
 

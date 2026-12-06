@@ -350,7 +350,7 @@ pub mod signup;
 pub mod policies;
 ```
 
-La route protégée mène au contrôleur des [inscriptions comptées](/fr/talk/events#analytics-compte),
+La route protégée mène au contrôleur des [inscriptions notées](/fr/talk/events#analytics-note-chaque-inscription),
 qui vérifie la permission avec `user.authorize(SignupPolicy::view_any, ())` :
 
 ```rust
@@ -483,7 +483,7 @@ le message, sa version, son contenu et ses en-têtes.
 
 ### Refuser un appel déjà reçu
 
-Chaque appel est signé, et refusé quand sa signature a plus de `RPC_SIGNATURE_TTL`. Pendant ce délai,
+Chaque appel est signé, et refusé quand sa signature a plus de `RPC_HTTP_SIGNATURE_TTL`. Pendant ce délai,
 quelqu'un qui a copié un appel sur le réseau interne peut le renvoyer tel quel : sa signature est
 encore bonne. Pour `Grants`, ce n'est qu'une lecture de plus. Pour un appel qui change des données,
 l'action serait exécutée deux fois.
@@ -510,7 +510,7 @@ impl RpcInterceptor for RejectReplays {
         let Some(id) = call.headers.get("call-id") else {
             laravel::abort!(403);
         };
-        // le double de RPC_SIGNATURE_TTL : au-delà, la signature est déjà refusée
+        // le double de RPC_HTTP_SIGNATURE_TTL : au-delà, la signature est déjà refusée
         if !cache::add(format!("microservice:call-id:{id}"), true, 60.seconds()).await? {
             laravel::abort!(403);
         }
@@ -520,8 +520,10 @@ impl RpcInterceptor for RejectReplays {
 }
 ```
 
-Il retient chaque identifiant dans le cache du service : un aller-retour vers ce cache par appel reçu.
-C'est pourquoi il n'est pas actif par défaut. Activez-le là où un appel rejoué ferait du tort.
+`RejectReplays` garde l'identifiant de chaque appel reçu dans le cache du service. Ce cache doit être
+commun à toutes les instances du service : réglez `CACHE_STORE=database` ou `redis`. Avec `memory`, la
+valeur par défaut, chaque instance a son propre cache, et un appel copié puis renvoyé à une autre
+instance passe. Comme il interroge ce cache à chaque appel reçu, il n'est pas actif par défaut. Activez-le là où un appel rejoué ferait du tort.
 
 Pour toutes les réponses d'`iam` :
 

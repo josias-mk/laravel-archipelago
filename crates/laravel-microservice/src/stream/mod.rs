@@ -3,6 +3,7 @@ pub(crate) mod drivers;
 pub(crate) mod emit;
 pub(crate) mod failures;
 pub(crate) mod handlers;
+pub(crate) mod publishers;
 pub(crate) mod streams;
 mod transports;
 
@@ -18,6 +19,10 @@ pub use laravel_microservice_macros::{Event, stream_handler};
 
 pub use self::consumer::Consumer;
 pub use self::drivers::StreamDrivers;
+pub use self::publishers::{Publisher, send};
+
+#[doc(hidden)]
+pub use self::publishers::wait_after;
 
 #[doc(hidden)]
 pub use self::handlers::{__Handler, __call, __event};
@@ -26,7 +31,6 @@ pub trait Event: Serialize + DeserializeOwned + Clone + Send + Sync + 'static {
     const NAME: &'static str;
     const VERSION: u32;
     const STREAM: &'static str;
-    const RELIABLE_PUBLISH: bool;
 
     fn upcast(from: u32, value: Value) -> Value {
         let _ = from;
@@ -76,12 +80,38 @@ pub struct StreamStatus {
     pub oldest_tries: Option<u64>,
 }
 
+// what a send gave: the places the server gave the events sent, in order, then the failure that stopped it
+#[derive(Debug, Default)]
+pub struct Published {
+    pub positions: Vec<Option<String>>,
+    pub error: Option<laravel::Error>,
+}
+
+impl Published {
+    pub fn failed(error: laravel::Error) -> Self {
+        Self {
+            positions: Vec::new(),
+            error: Some(error),
+        }
+    }
+
+    // the failure that stopped the send, if any
+    pub fn into_result(self) -> laravel::Result<Vec<Option<String>>> {
+        match self.error {
+            Some(error) => Err(error),
+            None => Ok(self.positions),
+        }
+    }
+}
+
 pub trait StreamTransport: Send + Sync + 'static {
-    fn publish(&self, envelope: &Envelope) -> impl Future<Output = laravel::Result<()>> + Send;
+    // one stream's events, in order, stopping at the first failure so no event overtakes a failed one;
+    // each position is the one the server gave, such as Redis' entry ID
+    fn publish(&self, envelopes: &[Envelope]) -> impl Future<Output = Published> + Send;
 
     fn consume(&self, consumer: &Consumer) -> impl Future<Output = laravel::Result<()>> + Send;
 
-    // a driver that keeps a single reader per service says so, then honours `consumer.single_reader()`
+    // a driver that keeps a single reader per service says so, then honours `consumer.single()`
     fn keeps_a_single_reader(&self) -> bool {
         false
     }

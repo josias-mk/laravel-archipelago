@@ -34,19 +34,25 @@ impl ServiceProvider for MicroserviceServiceProvider {
                 microservice.rpc_driver
             )));
         }
-        if !stream_drivers().has(&microservice.event_stream_driver) {
+        if !stream_drivers().has(&microservice.transport_driver) {
             return Err(laravel::Error::msg(format!(
-                "EVENT_STREAM_DRIVER is `{}`, which isn't a registered stream driver",
-                microservice.event_stream_driver
+                "EVENT_STREAM_TRANSPORT_DRIVER is `{}`, which isn't a registered stream transport",
+                microservice.transport_driver
             )));
         }
-        let conduct = OnHandleFailure::parse(&microservice.on_handle_failure).ok_or_else(|| {
+        if !stream_drivers().has_publisher(&microservice.publisher_driver) {
+            return Err(laravel::Error::msg(format!(
+                "EVENT_STREAM_PUBLISHER_DRIVER is `{}`, which isn't a registered stream publisher",
+                microservice.publisher_driver
+            )));
+        }
+        let conduct = OnHandleFailure::parse(&microservice.consumer_on_failure).ok_or_else(|| {
             laravel::Error::msg(format!(
-                "EVENT_STREAM_ON_HANDLE_FAILURE is `{}`; it takes `block`, `skip` or `defer`",
-                microservice.on_handle_failure
+                "EVENT_STREAM_CONSUMER_ON_FAILURE is `{}`; it takes `block`, `skip` or `defer`",
+                microservice.consumer_on_failure
             ))
         })?;
-        microservice.backoff()?;
+        microservice.consumer_backoff_times()?;
         Failures::new(microservice)?;
         // `defer` notes its failures there: a missing connection would only show at the first failure
         if conduct == OnHandleFailure::Defer
@@ -58,7 +64,7 @@ impl ServiceProvider for MicroserviceServiceProvider {
                 .contains_key(&microservice.failed_connection)
         {
             return Err(laravel::Error::msg(format!(
-                "EVENT_STREAM_ON_HANDLE_FAILURE is `defer`, but EVENT_STREAM_FAILED_CONNECTION names `{}`, \
+                "EVENT_STREAM_CONSUMER_ON_FAILURE is `defer`, but EVENT_STREAM_FAILED_CONNECTION names `{}`, \
                  which isn't a Redis connection of this service",
                 microservice.failed_connection
             )));

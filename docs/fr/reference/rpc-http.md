@@ -13,14 +13,14 @@ laravel-microservice-rpc-http = "0.1"
 | Variable | Défaut | Rôle |
 |---|---|---|
 | `RPC_SECRET` | obligatoire | signe chaque appel |
-| `RPC_PATH` | `{service}/rpc/{version}/{message}` | adresse d'un message |
-| `RPC_PORT` | vide | port réservé aux appels |
-| `RPC_SIGNATURE_TTL` | 30 s | durée d'une signature |
-| `RPC_TIMEOUT` | 2 s | attente d'une réponse |
-| `RPC_BREAKER_FAILURES` | 5 | échecs avant la mise à l'écart |
-| `RPC_BREAKER_OPEN` | 10 s | durée de la mise à l'écart |
+| `RPC_HTTP_PATH` | `{service}/rpc/{version}/{message}` | adresse d'un message |
+| `RPC_HTTP_PORT` | vide | port réservé aux appels |
+| `RPC_HTTP_SIGNATURE_TTL` | 30 s | durée d'une signature |
 
-`RPC_SECRET` et `RPC_PATH` doivent être identiques dans tous les services et dans la passerelle.
+`RPC_SECRET` et `RPC_HTTP_PATH` doivent être identiques dans tous les services et dans la passerelle.
+L'attente d'une réponse et la mise à l'écart d'un service en panne se règlent pour tout pilote, dans
+[la configuration](/fr/reference/configuration) (`RPC_TIMEOUT`, `RPC_BREAKER_FAILURE_COUNT`,
+`RPC_BREAKER_OPEN_TIME`).
 
 ## L'adresse d'un message
 

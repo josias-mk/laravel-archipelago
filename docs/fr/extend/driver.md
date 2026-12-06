@@ -24,8 +24,15 @@ pub struct Envelope {
     pub version: u32,
 }
 
+// ce qu'un envoi a donné : la place de chaque événement envoyé, dans l'ordre, puis l'erreur qui l'a arrêté
+#[derive(Default)]
+pub struct Published {
+    pub positions: Vec<Option<String>>,
+    pub error: Option<laravel::Error>,
+}
+
 pub trait StreamTransport: Send + Sync + 'static {
-    async fn publish(&self, envelope: &Envelope) -> laravel::Result<()>;
+    async fn publish(&self, envelopes: &[Envelope]) -> Published;
 
     async fn consume(&self, consumer: &Consumer) -> laravel::Result<()>;
 }
@@ -33,7 +40,7 @@ pub trait StreamTransport: Send + Sync + 'static {
 
 | Méthode | Ce qu'elle doit faire |
 |---|---|
-| `publish` | écrire l'enveloppe en JSON, sans la transformer |
+| `publish` | écrire en JSON, sans les transformer, les enveloppes d'un même flux, dans l'ordre, et s'arrêter au premier refus, pour qu'aucun événement ne passe devant un refusé ; rendre la place que le serveur a donnée à chaque envoyé, s'il en donne une (Redis : l'identifiant d'entrée), et l'erreur du refus. Un envoi d'un seul événement est une liste d'un élément. Le pilote Redis envoie toute la liste en un seul échange |
 | `consume` | lire jusqu'à ce que `consumer.stopping()` soit vrai |
 
 `consume` garde une position de lecture par `consumer.name()`, remet chaque enveloppe à
@@ -41,7 +48,7 @@ pub trait StreamTransport: Send + Sync + 'static {
 
 Le pilote s'enregistre par `app.stream().extend(nom, fabrique)`, depuis le fournisseur de sa
 bibliothèque, comme Laravel Rust enregistre un envoi de mails par `app.mail().extend("postmark", …)`.
-Un flux l'utilise avec `EVENT_STREAM_DRIVER=nom`, comme `MAIL_MAILER=postmark` choisit cet envoi. La
+Un flux l'utilise avec `EVENT_STREAM_TRANSPORT_DRIVER=nom`, comme `MAIL_MAILER=postmark` choisit cet envoi. La
 fabrique ne tourne qu'au premier événement. `app.stream()` vient du trait
 `laravel_microservice::RegistrarExt`, que le fournisseur importe ;
 [la fin de cette page](#ou-le-paquet-range-les-pilotes) montre où le paquet range les pilotes.
@@ -99,14 +106,19 @@ async fn status(&self, consumer: &str) -> laravel::Result<Option<StreamStatus>>;
 
 | Méthode | Active | Sans elle |
 |---|---|---|
-| `keeps_a_single_reader` | `EVENT_STREAM_SINGLE_READER=true` | `stream:consume` refuse de lire |
+| `keeps_a_single_reader` | `EVENT_STREAM_CONSUMER_SINGLE=true` | `stream:consume` refuse de lire |
 | `skip_oldest`, `skip_until` | `stream:skip` | la commande échoue |
 | `status` | `stream:status` | le retard du service s'affiche comme inconnu |
 
-Un pilote qui répond `true` à `keeps_a_single_reader` lit seul quand `consumer.single_reader()` est
+Un pilote qui répond `true` à `keeps_a_single_reader` lit seul quand `consumer.single()` est
 vrai : le pilote Redis prend une clé de verrou, un pilote RabbitMQ prendrait l'option « Single Active
 Consumer » du serveur. En prenant la main, il reprend ce que le service avait en cours avant de lire
 les nouveaux événements. Avec `block`, il attend `consumer.wait_after(échecs)` entre deux essais.
+
+Le `Consumer` porte aussi les réglages de lecture communs à tous les pilotes, que chacun applique avec
+les moyens de son serveur : `consumer.wait_time()` (attente d'un nouvel événement),
+`consumer.batch_count()` (événements lus à la fois) et `consumer.lease_time()` (délai avant de
+reprendre ce qu'un processus arrêté tenait).
 
 `stream:trim`, `stream:export` et `stream:replay` ajoutent chacune la leur, de la même façon.
 
@@ -151,7 +163,7 @@ pub trait ArchiveStore: Send + Sync + 'static {
 ```
 
 Le stockage `file`, une enveloppe par ligne, est fourni. Un autre s'enregistre par
-`app.archives().extend(nom, fabrique)`, et `EVENT_STREAM_ARCHIVE=nom` le choisit.
+`app.archives().extend(nom, fabrique)`, et `EVENT_STREAM_ARCHIVE_DRIVER=nom` le choisit.
 
 ## Un exemple complet : NATS
 
@@ -220,18 +232,18 @@ impl ServiceProvider for NatsServiceProvider {
         // la commande nats:listen
         app.discover(env!("CARGO_CRATE_NAME"));
 
-        // EVENT_STREAM_DRIVER=nats le choisit pour les événements
+        // EVENT_STREAM_TRANSPORT_DRIVER=nats le choisit pour les événements
         app.stream().extend("nats", |app| async move {
             let nats = app.config().section::<Nats>();
 
-            NatsStream::connect(&nats.url, &nats.stream, &nats.subject).await
+            NatsStream::connect(&nats.stream_url, &nats.stream, &nats.subject).await
         });
 
         // RPC_DRIVER=nats le choisit pour les appels
         app.rpc().extend("nats", |app| async move {
             let nats = app.config().section::<Nats>();
 
-            NatsRpc::connect(&nats.url).await
+            NatsRpc::connect(&nats.rpc_url).await
         });
     }
 }
@@ -246,12 +258,15 @@ pub struct Nats {
     // le nom du service, qui préfixe les sujets de ses appels
     #[env("SERVICE_NAME", required)]
     pub service: String,
-    #[env("NATS_URL", default = "nats://127.0.0.1:4222")]
-    pub url: String,
+    // le serveur des événements et celui des appels : le même, ou deux différents
+    #[env("EVENT_STREAM_TRANSPORT_NATS_URL", default = "nats://127.0.0.1:4222")]
+    pub stream_url: String,
+    #[env("RPC_NATS_URL", default = "nats://127.0.0.1:4222")]
+    pub rpc_url: String,
     // le flux JetStream qui garde les événements
-    #[env("NATS_STREAM", default = "MICROSERVICE")]
+    #[env("EVENT_STREAM_TRANSPORT_NATS_STREAM", default = "MICROSERVICE")]
     pub stream: String,
-    #[env("NATS_SUBJECT", default = "microservice.events")]
+    #[env("EVENT_STREAM_TRANSPORT_NATS_SUBJECT", default = "microservice.events")]
     pub subject: String,
 }
 ```
@@ -268,7 +283,7 @@ use async_nats::jetstream::consumer::{AckPolicy, pull};
 use async_nats::jetstream::message::PublishMessage;
 use async_nats::jetstream::{self, AckKind, stream};
 use futures::StreamExt;
-use laravel_microservice::stream::{Consumer, Envelope, StreamTransport};
+use laravel_microservice::stream::{Consumer, Envelope, Published, StreamTransport};
 
 pub struct NatsStream {
     jetstream: jetstream::Context,
@@ -296,16 +311,34 @@ impl NatsStream {
     }
 }
 
-impl StreamTransport for NatsStream {
-    async fn publish(&self, envelope: &Envelope) -> laravel::Result<()> {
+impl NatsStream {
+    async fn publish_one(&self, envelope: &Envelope) -> laravel::Result<Option<String>> {
         let message = PublishMessage::build()
             .payload(serde_json::to_vec(envelope)?.into())
             .message_id(envelope.id.clone());
 
-        // le second await attend que JetStream ait gardé le message
-        self.jetstream.send_publish(self.subject.clone(), message).await?.await?;
+        // le second await attend que JetStream ait gardé le message ; il rend son numéro dans le flux
+        let ack = self.jetstream.send_publish(self.subject.clone(), message).await?.await?;
 
-        Ok(())
+        Ok(Some(ack.sequence.to_string()))
+    }
+}
+
+impl StreamTransport for NatsStream {
+    // un par un, dans l'ordre : le premier refus arrête l'envoi
+    async fn publish(&self, envelopes: &[Envelope]) -> Published {
+        let mut published = Published::default();
+        for envelope in envelopes {
+            match self.publish_one(envelope).await {
+                Ok(position) => published.positions.push(position),
+                Err(error) => {
+                    published.error = Some(error);
+                    break;
+                }
+            }
+        }
+
+        published
     }
 
     async fn consume(&self, consumer: &Consumer) -> laravel::Result<()> {
@@ -440,9 +473,9 @@ use crate::{Nats, listen};
 /// Répondre aux appels reçus par NATS.
 #[command("nats:listen")]
 pub async fn nats_listen(console: &mut Console, nats: Section<Nats>) -> laravel::Result<()> {
-    console.line(format!("{} écoute ses appels sur {}", nats.service, nats.url));
+    console.line(format!("{} écoute ses appels sur {}", nats.service, nats.rpc_url));
 
-    listen(&nats.url, &nats.service).await
+    listen(&nats.rpc_url, &nats.service).await
 }
 ```
 
@@ -467,9 +500,10 @@ pub fn configure() -> ApplicationBuilder {
 
 ```ini
 # services/iam/.env
-EVENT_STREAM_DRIVER=nats
+EVENT_STREAM_TRANSPORT_DRIVER=nats
 RPC_DRIVER=nats
-NATS_URL=nats://nats.svc:4222
+EVENT_STREAM_TRANSPORT_NATS_URL=nats://nats.svc:4222
+RPC_NATS_URL=nats://nats.svc:4222
 ```
 
 Comment ce pilote tient chaque garantie :
@@ -494,7 +528,7 @@ dans laquelle `extend` range la fabrique et que le paquet relit au premier envoi
 
 ```
 fournisseur NATS : app.stream().extend("nats", fabrique)  ─► liste : « nats » ─► fabrique
-.env             : EVENT_STREAM_DRIVER=nats
+.env             : EVENT_STREAM_TRANSPORT_DRIVER=nats
 premier événement : le paquet cherche « nats » dans la liste, appelle la fabrique, garde le transport
 ```
 
@@ -560,7 +594,7 @@ pub(crate) fn stream_drivers() -> MutexGuard<'static, StreamDrivers> {
     STREAM_DRIVERS.get_or_init(Default::default).lock().unwrap()
 }
 
-// au premier événement : le transport que EVENT_STREAM_DRIVER nomme
+// au premier événement : le transport que EVENT_STREAM_TRANSPORT_DRIVER nomme
 pub(crate) async fn resolve(
     app: Container,
     name: &str,
@@ -599,5 +633,32 @@ impl RegistrarExt for Registrar {
 ```
 
 `app.rpc()` et `app.archives()` suivent le même modèle, avec leurs listes `RpcDrivers` et
-`ArchiveStores`. Un nom sans pilote, comme `EVENT_STREAM_DRIVER=kafka`, empêche le service de
-démarrer : « EVENT_STREAM_DRIVER is `kafka`, which isn't a registered stream driver ».
+`ArchiveStores`. Un nom sans pilote, comme `EVENT_STREAM_TRANSPORT_DRIVER=kafka`, empêche le service
+de démarrer : « EVENT_STREAM_TRANSPORT_DRIVER is `kafka`, which isn't a registered stream transport ».
+
+### Les publishers
+
+Un publisher décide comment un événement émis quitte le service. Il se branche de la même façon, par
+`app.stream().publisher(nom, fabrique)`, et `EVENT_STREAM_PUBLISHER_DRIVER=nom` le choisit :
+
+```rust
+pub trait Publisher: Send + Sync + 'static {
+    // appelé par emit(), dans la transaction de l'appelant s'il y en a une
+    async fn emit(&self, envelope: Envelope) -> laravel::Result<()>;
+
+    // pour stream:status : les événements émis pas encore envoyés ; None s'il n'en garde pas
+    async fn waiting(&self) -> laravel::Result<Option<u64>> { Ok(None) }
+}
+```
+
+| Publisher | Fourni par | Ce qu'il fait |
+|---|---|---|
+| `polling` | `laravel-microservice-stream-publisher-polling`, défaut | écrit l'outbox dans la transaction ; sa commande `stream:publish` la lit dans l'ordre de `id` et envoie |
+| `direct` | le cœur | envoie après le commit, sans outbox |
+| un autre | une bibliothèque | par exemple une outbox réveillée par `NOTIFY` de PostgreSQL |
+
+Pour envoyer, un publisher appelle `laravel_microservice::stream::send(&enveloppes)`, qui passe par le
+transport choisi et rend un `Published`. Un publisher qui envoie plus tard apporte sa propre commande,
+comme `polling` apporte `stream:publish`, et ses tables par des lignes de migration. Ses réglages
+(pause, attentes entre deux essais) portent son nom : `EVENT_STREAM_PUBLISHER_{NOM}_…`, comme
+`EVENT_STREAM_PUBLISHER_POLLING_SLEEP_TIME`.

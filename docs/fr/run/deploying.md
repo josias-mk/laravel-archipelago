@@ -8,6 +8,7 @@ déploiement doit garantir, quel que soit l'outil.
 | Processus | Commande | Quand |
 |---|---|---|
 | serveur | `./notifications` | toujours |
+| publication | `./notifications stream:publish` | s'il émet des événements, avec `EVENT_STREAM_PUBLISHER_DRIVER=polling` (le défaut) |
 | consommateur | `./notifications stream:consume` | s'il écoute des événements |
 | file | `./notifications queue:work` | s'il met des jobs en file |
 | planification | `./notifications schedule:run` | chaque minute |
@@ -32,7 +33,7 @@ Les migrations passent avant le démarrage : `./notifications migrate --force`.
 
 - Seule la passerelle est exposée au public.
 - Les adresses `/{service}/rpc/…` ne passent jamais par elle.
-- Avec `RPC_PORT`, un service n'accepte les appels que sur ce port, que vous pouvez fermer à
+- Avec `RPC_HTTP_PORT`, un service n'accepte les appels que sur ce port, que vous pouvez fermer à
   l'extérieur du réseau interne.
 - En production, autorisez les noms d'hôte internes ([voir](/fr/talk/calls#en-production)).
 

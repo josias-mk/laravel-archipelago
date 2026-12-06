@@ -295,7 +295,12 @@ async fn a_remembered_answer_is_json_under_its_prefixed_key_until_forgotten() ->
 fn service(name: &str) -> ApplicationBuilder {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_envs([("SERVICE_NAME", name), ("RPC_SECRET", SECRET)])
+        .with_envs([
+            ("SERVICE_NAME", name),
+            ("RPC_SECRET", SECRET),
+            ("EVENT_STREAM_TRANSPORT_DRIVER", "memory"),
+            ("EVENT_STREAM_PUBLISHER_DRIVER", "direct"),
+        ])
         .with_providers(|providers| {
             providers.add(MicroserviceServiceProvider);
             providers.add(RpcHttpServiceProvider);

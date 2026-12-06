@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use crate::stream::{Consumer, Envelope, StreamStatus, StreamTransport};
+use crate::stream::{Consumer, Envelope, Published, StreamStatus, StreamTransport};
 
 const PAUSE: Duration = Duration::from_millis(10);
 
@@ -19,10 +19,13 @@ impl Memory {
 }
 
 impl StreamTransport for Memory {
-    async fn publish(&self, envelope: &Envelope) -> laravel::Result<()> {
-        self.envelopes().push_back(envelope.clone());
+    async fn publish(&self, envelopes: &[Envelope]) -> Published {
+        self.envelopes().extend(envelopes.iter().cloned());
 
-        Ok(())
+        Published {
+            positions: vec![None; envelopes.len()],
+            error: None,
+        }
     }
 
     async fn consume(&self, consumer: &Consumer) -> laravel::Result<()> {
@@ -69,11 +72,15 @@ impl StreamTransport for Memory {
     }
 }
 
-pub(crate) struct Null;
+// publishes nowhere and reads nothing, as Laravel Rust's `discard` queue, cache and broadcaster
+pub(crate) struct Discard;
 
-impl StreamTransport for Null {
-    async fn publish(&self, _envelope: &Envelope) -> laravel::Result<()> {
-        Ok(())
+impl StreamTransport for Discard {
+    async fn publish(&self, envelopes: &[Envelope]) -> Published {
+        Published {
+            positions: vec![None; envelopes.len()],
+            error: None,
+        }
     }
 
     async fn consume(&self, consumer: &Consumer) -> laravel::Result<()> {

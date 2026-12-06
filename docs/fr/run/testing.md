@@ -16,7 +16,7 @@ use laravel::testing::prelude::*;
 use laravel_microservice::testing::streams;
 
 #[laravel::test]
-async fn a_registration_is_counted_once(_app: Application) -> laravel::Result<()> {
+async fn a_registration_is_noted_once(_app: Application) -> laravel::Result<()> {
     let envelope = streams::envelope(&UserRegistered { id: 42 })?;
 
     streams::receive(&envelope).await?;
@@ -28,8 +28,7 @@ async fn a_registration_is_counted_once(_app: Application) -> laravel::Result<()
 }
 ```
 
-`record_signup` porte `handle_once`, et le test lit le même `EVENT_STREAM_HANDLE_ONCE=true` que le
-service : la seconde remise ne compte rien.
+La table de `record_signup` refuse une seconde ligne pour Ada : la seconde remise n'ajoute rien.
 
 ## Un événement émis
 

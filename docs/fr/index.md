@@ -22,7 +22,8 @@ dépend que de Laravel Rust.
 # services/iam/Cargo.toml, sous [dependencies]
 laravel-microservice = "0.1"
 laravel-microservice-rpc-http = "0.1"
-laravel-microservice-stream-redis = "0.1"
+laravel-microservice-stream-transport-redis = "0.1"
+laravel-microservice-stream-publisher-polling = "0.1"
 common = { path = "../../common" }
 ```
 
@@ -30,10 +31,11 @@ common = { path = "../../common" }
 |---|---|
 | `laravel-microservice` | contrats, appels, événements, copies |
 | `laravel-microservice-rpc-http` | appels en HTTP signé |
-| `laravel-microservice-stream-redis` | événements sur Redis Streams |
+| `laravel-microservice-stream-transport-redis` | événements sur Redis Streams |
+| `laravel-microservice-stream-publisher-polling` | événements écrits en base avec le travail du service, puis envoyés par `stream:publish` |
 
-Le cœur ne connaît aucun transport. Chacun est une bibliothèque à part, et vous n'installez que ceux
-que vous utilisez. Pour un autre système que Redis ou HTTP, comme NATS, voyez
+Le cœur ne connaît aucun transport, ni l'envoi par outbox. Chacun est une bibliothèque à part, et vous
+n'installez que ceux que vous utilisez. Pour un autre système que Redis ou HTTP, comme NATS, voyez
 [écrire un pilote](/fr/extend/driver). La suite : [brancher un service](/fr/understand/service).
 
 ## Voir l'ensemble

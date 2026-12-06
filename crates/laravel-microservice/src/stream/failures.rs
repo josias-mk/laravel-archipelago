@@ -10,21 +10,21 @@ use crate::stream::Envelope;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Failure {
-    pub(crate) handler: String,
+    pub(crate) handler_name: String,
     pub(crate) envelope: Envelope,
-    pub(crate) error: String,
+    pub(crate) last_error: String,
     pub(crate) first_failed_at: String,
     pub(crate) last_failed_at: String,
-    pub(crate) attempts: u32,
+    pub(crate) failure_count: u32,
 }
 
 impl Failure {
     pub(crate) fn member(&self) -> String {
-        member(&self.envelope.id, &self.handler)
+        member(&self.envelope.id, &self.handler_name)
     }
 
     pub(crate) fn handled_by(&self, handler: &str) -> bool {
-        self.handler == handler || self.handler.ends_with(&format!("::{handler}"))
+        self.handler_name == handler || self.handler_name.ends_with(&format!("::{handler}"))
     }
 }
 
@@ -34,7 +34,7 @@ fn member(event_id: &str, handler: &str) -> String {
 }
 
 pub(crate) enum Failures {
-    // in the process, for tests, like EVENT_STREAM_DRIVER=memory
+    // in the process, for tests, like EVENT_STREAM_TRANSPORT_DRIVER=memory
     Memory {
         notes: Mutex<BTreeMap<String, (i64, Failure)>>,
         locked: Mutex<bool>,
@@ -47,8 +47,8 @@ pub(crate) enum Failures {
 
 const RECORD: &str = "
 redis.call('HSETNX', KEYS[1], 'first_failed_at', ARGV[4])
-redis.call('HSET', KEYS[1], 'handler', ARGV[1], 'envelope', ARGV[2], 'error', ARGV[3], 'last_failed_at', ARGV[4])
-redis.call('HINCRBY', KEYS[1], 'attempts', 1)
+redis.call('HSET', KEYS[1], 'handler_name', ARGV[1], 'envelope', ARGV[2], 'last_error', ARGV[3], 'last_failed_at', ARGV[4])
+redis.call('HINCRBY', KEYS[1], 'failure_count', 1)
 redis.call('ZADD', KEYS[2], ARGV[5], ARGV[6])
 return 1";
 
@@ -106,19 +106,19 @@ impl Failures {
                     (
                         score,
                         Failure {
-                            handler: handler.to_owned(),
+                            handler_name: handler.to_owned(),
                             envelope: envelope.clone(),
-                            error: String::new(),
+                            last_error: String::new(),
                             first_failed_at: failed_at.clone(),
                             last_failed_at: String::new(),
-                            attempts: 0,
+                            failure_count: 0,
                         },
                     )
                 });
                 note.0 = score;
-                note.1.error = error;
+                note.1.last_error = error;
                 note.1.last_failed_at = failed_at;
-                note.1.attempts += 1;
+                note.1.failure_count += 1;
 
                 Ok(())
             }
@@ -354,11 +354,11 @@ fn failure(mut fields: HashMap<String, String>) -> laravel::Result<Option<Failur
     let mut take = |field: &str| fields.remove(field).unwrap_or_default();
 
     Ok(Some(Failure {
-        handler: take("handler"),
-        error: take("error"),
+        handler_name: take("handler_name"),
+        last_error: take("last_error"),
         first_failed_at: take("first_failed_at"),
         last_failed_at: take("last_failed_at"),
-        attempts: take("attempts").parse().unwrap_or(0),
+        failure_count: take("failure_count").parse().unwrap_or(0),
         envelope: serde_json::from_str(&envelope)?,
     }))
 }

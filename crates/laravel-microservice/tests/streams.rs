@@ -6,7 +6,7 @@ use laravel::container::Inject;
 use laravel::db;
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
-use laravel_microservice::stream::{Consumer, Envelope, Event, StreamTransport, stream_handler};
+use laravel_microservice::stream::{Consumer, Envelope, Event, Published, StreamTransport, stream_handler};
 use laravel_microservice::testing::streams;
 use laravel_microservice::{MicroserviceServiceProvider, RegistrarExt};
 use serde::{Deserialize, Serialize};
@@ -32,7 +32,7 @@ fn upcast(from: u32, mut value: Value) -> Value {
 }
 
 #[derive(Debug, Clone, Event, Serialize, Deserialize)]
-#[event(name = "iam.user.erased", reliable_publish)]
+#[event(name = "iam.user.erased")]
 pub struct UserErased {
     pub user_id: i64,
 }
@@ -84,6 +84,9 @@ fn service(name: &str) -> ApplicationBuilder {
         .with_envs([
             ("SERVICE_NAME", name),
             ("DATABASE_URL", "sqlite::memory:"),
+            ("EVENT_STREAM_TRANSPORT_DRIVER", "memory"),
+            // these tests are about receiving: the event leaves at the commit, without an outbox
+            ("EVENT_STREAM_PUBLISHER_DRIVER", "direct"),
             ("EVENT_STREAM_FAILED_DRIVER", "memory"),
         ])
         .with_providers(|providers| {
@@ -106,13 +109,13 @@ fn analytics() -> Application {
 
 fn analytics_deferring() -> Application {
     service("analytics")
-        .with_env("EVENT_STREAM_ON_HANDLE_FAILURE", "defer")
+        .with_env("EVENT_STREAM_CONSUMER_ON_FAILURE", "defer")
         .create()
 }
 
 fn analytics_skipping() -> Application {
     service("analytics")
-        .with_env("EVENT_STREAM_ON_HANDLE_FAILURE", "skip")
+        .with_env("EVENT_STREAM_CONSUMER_ON_FAILURE", "skip")
         .create()
 }
 
@@ -208,19 +211,6 @@ async fn the_envelope_follows_the_documented_format(_app: Application) -> larave
     Ok(())
 }
 
-#[laravel::test(app = iam)]
-async fn an_event_kept_before_sending_needs_the_setting(_app: Application) {
-    let streams = streams::fake().await;
-
-    let error = UserErased { user_id: 42 }
-        .emit()
-        .await
-        .expect_err("EVENT_STREAM_RELIABLE_PUBLISH is false");
-
-    assert!(error.to_string().contains("EVENT_STREAM_RELIABLE_PUBLISH"), "{error}");
-    streams.assert_nothing_emitted();
-}
-
 #[laravel::test(app = analytics)]
 async fn analytics_records_ada_when_she_is_announced(_app: Application) -> laravel::Result<()> {
     let envelope = streams::envelope(&UserRegistered { user_id: 42 })?;
@@ -303,12 +293,36 @@ async fn with_block_the_registrations_after_a_failing_one_wait(app: Application)
     Ok(())
 }
 
+fn iam_discarding() -> Application {
+    service("iam")
+        .with_env("EVENT_STREAM_TRANSPORT_DRIVER", "discard")
+        .create()
+}
+
+#[laravel::test(app = iam_discarding)]
+async fn discard_is_chosen_by_its_name_and_throws_the_events_away(app: Application) -> laravel::Result<()> {
+    let microservice = app.config().section::<laravel_microservice::Microservice>().clone();
+    assert_eq!(microservice.transport_driver, "discard");
+
+    UserRegistered { user_id: 42 }.emit().await?;
+    app.command("stream:consume")
+        .sends_signal(Signal::Interrupt)
+        .await
+        .assert_successful();
+    assert!(laravel::resolve::<Signups>().await?.all().is_empty());
+
+    Ok(())
+}
+
 // a driver that only publishes and reads: it can't keep a single reader
 struct Plain;
 
 impl StreamTransport for Plain {
-    async fn publish(&self, _envelope: &Envelope) -> laravel::Result<()> {
-        Ok(())
+    async fn publish(&self, envelopes: &[Envelope]) -> Published {
+        Published {
+            positions: vec![None; envelopes.len()],
+            error: None,
+        }
     }
 
     async fn consume(&self, _consumer: &Consumer) -> laravel::Result<()> {
@@ -318,7 +332,10 @@ impl StreamTransport for Plain {
 
 fn analytics_alone_on_plain() -> Application {
     service("analytics")
-        .with_envs([("EVENT_STREAM_DRIVER", "plain"), ("EVENT_STREAM_SINGLE_READER", "true")])
+        .with_envs([
+            ("EVENT_STREAM_TRANSPORT_DRIVER", "plain"),
+            ("EVENT_STREAM_CONSUMER_SINGLE", "true"),
+        ])
         .with_services(|app| {
             app.stream().extend("plain", |_| async { Ok(Plain) });
         })

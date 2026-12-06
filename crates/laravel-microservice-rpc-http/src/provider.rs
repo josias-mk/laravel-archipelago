@@ -17,8 +17,9 @@ impl ServiceProvider for RpcHttpServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.rpc().extend("http", |app| {
             let config = app.config().section::<RpcHttp>().clone();
+            let transport = HttpTransport::new(config, app.config().section::<Microservice>());
 
-            async move { Ok(HttpTransport::new(config)) }
+            async move { Ok(transport) }
         });
 
         let service = &app.config().section::<Microservice>().name;

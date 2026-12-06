@@ -17,14 +17,14 @@ pub async fn stream_failed(console: &mut Console) -> laravel::Result<()> {
     }
 
     console.table(
-        ["Event", "Name", "Handler", "Error", "Attempts", "Last failed at"],
+        ["Event", "Name", "Handler", "Last error", "Failures", "Last failed at"],
         failures.iter().map(|failure| {
             [
                 failure.envelope.id.clone(),
                 failure.envelope.name.clone(),
-                failure.handler.clone(),
-                failure.error.clone(),
-                failure.attempts.to_string(),
+                failure.handler_name.clone(),
+                failure.last_error.clone(),
+                failure.failure_count.to_string(),
                 failure.last_failed_at.clone(),
             ]
         }),
@@ -73,14 +73,14 @@ async fn retry(
 
     // oldest first, like `queue:retry all`
     for failure in failures.into_iter().rev() {
-        let name = format!("`{}` on {}", failure.handler, failure.envelope.id);
+        let name = format!("`{}` on {}", failure.handler_name, failure.envelope.id);
         match handlers::retry(&failure).await {
             Some(Ok(())) => {
                 store.forget(&failure).await?;
                 console.success(format!("{name} retried."));
             }
             Some(Err(error)) => {
-                store.record(&failure.envelope, &failure.handler, &error).await?;
+                store.record(&failure.envelope, &failure.handler_name, &error).await?;
                 console.error(format!("{name} failed again: {error}"));
                 failing = true;
             }
@@ -112,7 +112,10 @@ pub async fn stream_forget(
 
     for failure in failures {
         store.forget(&failure).await?;
-        console.success(format!("`{}` on {} forgotten.", failure.handler, failure.envelope.id));
+        console.success(format!(
+            "`{}` on {} forgotten.",
+            failure.handler_name, failure.envelope.id
+        ));
     }
 
     Ok(u8::from(failing))
