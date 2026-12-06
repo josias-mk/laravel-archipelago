@@ -4,6 +4,7 @@ pub(crate) mod direct;
 pub(crate) mod drivers;
 pub(crate) mod emit;
 pub(crate) mod handlers;
+pub mod handling;
 pub(crate) mod interceptors;
 pub(crate) mod publishers;
 mod reader;
@@ -22,7 +23,7 @@ use serde_json::Value;
 pub use laravel_microservice_macros::{Event, stream_handler};
 
 pub use self::consumer::Consumer;
-pub use self::handlers::OnHandleFailure;
+pub use self::handlers::{HandlerOptions, OnHandleFailure};
 pub use self::interceptors::{EmitNext, HandleNext, PublishNext, ReceiveNext, StreamInterceptor, StreamInterceptors};
 pub use self::publishers::{Publisher, send};
 pub use self::reader::{Liveness, Reader};
@@ -34,7 +35,7 @@ pub use self::drivers::{
     __transport,
 };
 #[doc(hidden)]
-pub use self::handlers::{__Handler, __HandlerOptions, __call, __event};
+pub use self::handlers::{__Handler, __backoff, __call, __event};
 #[doc(hidden)]
 pub use self::interceptors::{AnyStreamInterceptor, __interceptor};
 #[doc(hidden)]

@@ -184,6 +184,17 @@ Avec `direct`, le service n'a aucune table de réception : ses échecs `defer` e
 `envelope`, `last_error`, `failure_count`, `first_failed_at`, `last_failed_at` ; un deuxième échec du
 même handler sur le même événement ajoute un à `failure_count`.
 
+Champs de `event_stream_consumptions` : `id` (clé : l'ordre d'arrivée), `event_id`, `handler_name` (le
+couple est unique : une seconde arrivée du même événement est refusée), `event_name`, `stream_name`,
+`envelope` (vidé une fois traité), `status` (`pending`, `handled`, `failed`, `skipped`),
+`failure_count`, `last_error`, `received_at`, `reserved_at` (le processus qui traite la ligne l'a prise
+ou renouvelée à cette heure ; un autre la reprend quand elle est plus vieille que
+`EVENT_STREAM_CONSUMER_TAKEOVER_TIME`), `started_at`, `handled_at` (le temps de traitement est
+`handled_at − started_at`), `first_failed_at`, `last_failed_at`. La ligne passe à `handled` dans la
+transaction du handler, seulement si `reserved_at` est encore celui du processus : si un autre l'a
+reprise entre-temps, ce que le handler a écrit est annulé. La bibliothèque déclare elle-même la
+migration de sa table, et `migrate` ne la crée qu'avec `EVENT_STREAM_CONSUMER_DRIVER=inbox`.
+
 Champs de `event_stream_publications` : `id` (clé, nombre croissant donné par la base : l'ordre
 d'envoi), `event_id` (l'identifiant de l'événement, celui de l'enveloppe), `event_name`, `stream_name`,
 `envelope` (l'enveloppe entière, destinataires et en-têtes compris), `emitted_at`, `published_at` (vide

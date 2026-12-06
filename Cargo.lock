@@ -1741,6 +1741,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "laravel-microservice-stream-consumer-inbox"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "laravel-microservice",
+ "laravel-rust",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "laravel-microservice-stream-publisher-polling"
 version = "0.1.0"
 dependencies = [

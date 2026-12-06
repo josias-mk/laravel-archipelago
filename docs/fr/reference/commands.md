@@ -21,7 +21,7 @@ En développement, lancez-les avec `laravel <commande>` ; en production, avec le
 | `stream:list-publications` | avec `polling` : liste les événements que l'outbox n'a pas encore envoyés |
 | `stream:forget-publication <identifiant>` | avec `polling` : renonce à envoyer cet événement |
 | `stream:prune-publications [--days=7]` | avec `polling` : retire de l'outbox les lignes envoyées depuis plus de 7 jours |
-| `stream:prune-consumptions [--days=7]` | avec `inbox` : retire les traitements faits depuis plus de 7 jours |
+| `stream:prune-consumptions [--days=7]` | avec `inbox` : retire les lignes traitées ou abandonnées depuis plus de 7 jours |
 
 Une commande qui agit sur le flux lui-même s'appelle `stream:{verbe}` ; une commande qui agit sur ce que
 le service garde du flux s'appelle `stream:{verbe}-{objet}`.

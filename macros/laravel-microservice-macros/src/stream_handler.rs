@@ -92,9 +92,9 @@ pub(crate) fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
         None => quote!(::core::option::Option::None),
     };
     let backoff = match &args.backoff {
-        Some(waits) => quote!(::core::option::Option::Some(::std::vec![
+        Some(waits) => quote!(::core::option::Option::Some(::laravel_microservice::stream::__backoff([
             #(::laravel_microservice::__private::ExactDuration::from(#waits)),*
-        ])),
+        ]))),
         None => quote!(::core::option::Option::None),
     };
     let on_failure = match &args.on_failure {
@@ -117,7 +117,7 @@ pub(crate) fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
                     #[allow(unused_imports)]
                     use ::laravel_microservice::__private::ToSpan as _;
 
-                    ::laravel_microservice::stream::__HandlerOptions {
+                    ::laravel_microservice::stream::HandlerOptions {
                         tries: #tries,
                         backoff: #backoff,
                         on_failure: #on_failure,

@@ -703,3 +703,19 @@ pub trait Consumer: Send + Sync + 'static {
 |---|---|---|
 | `direct` | le cœur, défaut | traite chaque événement dès qu'il le tire, puis le confirme ; ses échecs et ses réussites `handle_once` sont gardés par le transport |
 | `inbox` | `laravel-microservice-stream-consumer-inbox` | écrit l'événement dans sa table à l'arrivée, le confirme, le traite ; la ligne passe à faite dans la transaction du handler |
+
+Un consumer lance les handlers du service par le module `laravel_microservice::stream::handling`, que
+`direct` et `inbox` utilisent tous les deux :
+
+| Fonction | Ce qu'elle rend |
+|---|---|
+| `handling::handlers(&enveloppe)` | les handlers du service pour cet événement, aucun s'il est destiné à d'autres |
+| `handling::handler(&enveloppe, nom)` | un handler par son nom, pour une relance |
+| `handling::transport(flux)` | le transport du flux |
+| `handling::receiving(&enveloppe, &travail)` | le travail, entouré des intercepteurs de réception |
+| `handler.name()` | son nom, par exemple `analytics::handlers::record_signup` |
+| `handler.options(&enveloppe)` | ses `HandlerOptions` : les siennes, puis celles du flux, puis celles du service |
+| `handler.run(&enveloppe)` | un essai, entouré des intercepteurs du service puis des siens |
+
+Le consumer applique lui-même `tries`, `backoff`, `on_failure` et `handle_once` : `HandlerOptions` les
+donne déjà résolus par `tries()`, `backoff()` et `on_failure()`.

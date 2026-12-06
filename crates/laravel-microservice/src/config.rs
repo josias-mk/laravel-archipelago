@@ -5,7 +5,7 @@ use std::str::FromStr;
 use laravel::config::Section;
 use laravel::time::ExactDuration;
 
-use crate::stream::{OnHandleFailure, Stream};
+use crate::stream::{HandlerOptions, OnHandleFailure, Stream};
 use crate::wait::Backoff;
 
 #[derive(Debug, Clone, Section)]
@@ -59,8 +59,20 @@ impl Microservice {
         self
     }
 
-    pub(crate) fn declared_stream(&self, name: &str) -> Option<&Stream> {
-        self.streams.get(name)
+    // the options a handler of this stream takes when its own marks leave them unset: the stream's declaration,
+    // then EVENT_STREAM_CONSUMER_ON_FAILURE and EVENT_STREAM_CONSUMER_BACKOFF_TIMES
+    pub(crate) fn handler_options(&self, stream: &str) -> HandlerOptions {
+        let service = HandlerOptions {
+            tries: None,
+            backoff: Some(self.consumer_backoff_times.clone()),
+            on_failure: Some(self.consumer_on_failure),
+            handle_once: false,
+        };
+
+        match self.streams.get(stream) {
+            Some(declared) => declared.options.clone().or(&service),
+            None => service,
+        }
     }
 
     pub(crate) fn declared_streams(&self) -> impl Iterator<Item = (&str, &Stream)> {

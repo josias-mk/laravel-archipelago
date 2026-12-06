@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use laravel::container::{Callback, CallbackResult};
@@ -10,6 +11,7 @@ use serde_json::Value;
 use crate::Microservice;
 use crate::stream::interceptors::AnyStreamInterceptor;
 use crate::stream::{Envelope, Event};
+use crate::wait::Backoff;
 
 #[doc(hidden)]
 pub struct __Handler {
@@ -17,7 +19,7 @@ pub struct __Handler {
     pub event: &'static str,
     pub version: u32,
     pub function: fn() -> &'static str,
-    pub options: fn() -> __HandlerOptions,
+    pub options: fn() -> HandlerOptions,
     // `#[stream_handler(interceptors = [...])]`: around this handler only, after the service's
     pub interceptors: fn() -> Vec<Arc<dyn AnyStreamInterceptor>>,
     pub handle: fn(Value, u32) -> BoxFuture<'static, laravel::Result<()>>,
@@ -25,15 +27,48 @@ pub struct __Handler {
 
 inventory::collect!(__Handler);
 
-// what `#[stream_handler(tries = 3, backoff = [...], on_failure = defer, handle_once)]` sets; what it leaves
-// unset comes from the stream's declaration, then from the service's settings
-#[doc(hidden)]
-#[derive(Debug, Clone, Default)]
-pub struct __HandlerOptions {
+// how a handler is tried, as Laravel Rust's JobOptions for a job: set by `#[stream_handler(...)]`, by a stream's
+// declaration and by the service's settings, each taking what the one before left unset
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HandlerOptions {
+    // tries before `on_failure` applies; `block` tries until the handler succeeds
     pub tries: Option<u32>,
-    pub backoff: Option<Vec<ExactDuration>>,
+    pub backoff: Option<Backoff>,
     pub on_failure: Option<OnHandleFailure>,
     pub handle_once: bool,
+}
+
+impl HandlerOptions {
+    // what is unset here comes from `fallback`: the handler's, then the stream's, then the service's
+    #[must_use]
+    pub fn or(self, fallback: &HandlerOptions) -> HandlerOptions {
+        HandlerOptions {
+            tries: self.tries.or(fallback.tries),
+            backoff: self.backoff.or_else(|| fallback.backoff.clone()),
+            on_failure: self.on_failure.or(fallback.on_failure),
+            handle_once: self.handle_once || fallback.handle_once,
+        }
+    }
+
+    // 1 when nothing says otherwise
+    pub fn tries(&self) -> u32 {
+        self.tries.unwrap_or(1).max(1)
+    }
+
+    // no wait when nothing says otherwise
+    pub fn backoff(&self) -> Backoff {
+        self.backoff.clone().unwrap_or_else(|| Backoff::new([]))
+    }
+
+    // block when nothing says otherwise
+    pub fn on_failure(&self) -> OnHandleFailure {
+        self.on_failure.unwrap_or(OnHandleFailure::Block)
+    }
+}
+
+#[doc(hidden)]
+pub fn __backoff(waits: impl IntoIterator<Item = ExactDuration>) -> Backoff {
+    Backoff::new(waits.into_iter().map(Duration::from))
 }
 
 // every handler of the program, by event name, gathered once; the service runs those of the crates it discovered
