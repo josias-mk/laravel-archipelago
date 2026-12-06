@@ -69,8 +69,8 @@ struct Waiting {
 }
 
 /// List the emitted events the outbox hasn't sent yet, oldest first.
-#[command("stream:publications")]
-pub async fn stream_publications(console: &mut Console) -> laravel::Result<()> {
+#[command("stream:list-publications")]
+pub async fn stream_list_publications(console: &mut Console) -> laravel::Result<()> {
     let waiting: Vec<Waiting> = db::table(OUTBOX)
         .select(["event_id", "event_name", "stream_name", "failure_count", "last_error"])
         .filter(col("published_at").is_null())

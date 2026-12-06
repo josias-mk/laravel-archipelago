@@ -8,7 +8,7 @@ En développement, lancez-les avec `laravel <commande>` ; en production, avec le
 |---|---|
 | `stream:consume` | traite les événements reçus |
 | `stream:publish` | avec `polling` : envoie les événements de l'outbox, jusqu'à son arrêt |
-| `stream:publications` | avec `polling` : liste les événements que l'outbox n'a pas encore envoyés |
+| `stream:list-publications` | avec `polling` : liste les événements que l'outbox n'a pas encore envoyés |
 | `stream:forget-publication <identifiant>` | avec `polling` : renonce à envoyer cet événement |
 | `stream:failed` | liste les consommations mises de côté |
 | `stream:retry <identifiants…\|all>` | relance ces échecs |

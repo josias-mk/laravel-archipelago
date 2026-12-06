@@ -257,7 +257,7 @@ async fn while_the_server_is_down_ada_waits_then_leaves_before_bob(app: Applicat
     // Ada failed; Bob was never tried, so he can't overtake her
     assert!(waiting[0].failure_count > 0);
     assert_eq!(waiting[1].failure_count, 0);
-    app.command("stream:publications")
+    app.command("stream:list-publications")
         .await
         .assert_output_contains(&waiting[0].event_id)
         .assert_output_contains("the server doesn't answer");
