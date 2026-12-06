@@ -38,8 +38,8 @@ impl ServiceProvider for PollingPublisherServiceProvider {
             && !app.config().redis.connections.contains_key(&connection)
         {
             return Err(laravel::Error::msg(format!(
-                "EVENT_STREAM_PUBLISHER_POLLING_LEASE_DRIVER is `redis`, but \
-                 EVENT_STREAM_PUBLISHER_POLLING_LEASE_REDIS_CONNECTION names `{connection}`, which isn't a Redis \
+                "EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER is `redis`, but \
+                 EVENT_STREAM_PUBLISHER_POLLING_RELAY_REDIS_CONNECTION names `{connection}`, which isn't a Redis \
                  connection of this service"
             )));
         }

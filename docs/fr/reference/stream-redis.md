@@ -22,7 +22,7 @@ Redis s'en sert ainsi :
 |---|---|---|
 | `EVENT_STREAM_CONSUMER_WAIT_TIME` | 5 s | `BLOCK` de `XREADGROUP`, sur une connexion à part |
 | `EVENT_STREAM_CONSUMER_BATCH_COUNT` | 50 | `COUNT` de chaque lecture |
-| `EVENT_STREAM_CONSUMER_LEASE_TIME` | 60 s | plusieurs lecteurs : délai de `XAUTOCLAIM` ; lecteur unique : durée de la clé du lecteur |
+| `EVENT_STREAM_CONSUMER_TAKEOVER_TIME` | 60 s | plusieurs lecteurs : délai de `XAUTOCLAIM` ; lecteur unique : durée de la clé du lecteur |
 
 Chaque processus `stream:consume` lit sous le nom `{service}:{uuid}`, tiré à son démarrage. Redis note
 sous ce nom chaque événement qu'il lui donne, jusqu'à sa confirmation.
@@ -36,19 +36,19 @@ commandes du processus. Si Redis ne répond plus, `stream:consume` ne s'arrête 
 
 **Plusieurs lecteurs** (par défaut) : chaque processus du service lit en même temps, et Redis leur
 répartit les événements. L'ordre n'est pas garanti entre eux. Un processus signale toutes les
-`EVENT_STREAM_CONSUMER_LEASE_TIME / 3` qu'il tient encore ce qu'il traite : un autre ne le lui prend
+`EVENT_STREAM_CONSUMER_TAKEOVER_TIME / 3` qu'il tient encore ce qu'il traite : un autre ne le lui prend
 pas, même pendant un long traitement ou une attente entre deux essais. S'il meurt, ce qu'il tenait est
-repris par un autre après `EVENT_STREAM_CONSUMER_LEASE_TIME`.
+repris par un autre après `EVENT_STREAM_CONSUMER_TAKEOVER_TIME`.
 
 **Lecteur unique** (`EVENT_STREAM_CONSUMER_SINGLE=true`) : un seul processus du service lit à la fois.
 Il tient la clé `{EVENT_STREAM_TRANSPORT_REDIS_KEY}:reader:{service}` et la prolonge toutes les
-`EVENT_STREAM_CONSUMER_LEASE_TIME / 3` tant qu'il vit ; les autres
+`EVENT_STREAM_CONSUMER_TAKEOVER_TIME / 3` tant qu'il vit ; les autres
 attendent. En prenant la main, un processus reprend tout ce que le service avait en cours, puis le
 traite du plus ancien au plus récent avant les nouveaux :
 
 ```
 analytics:7f3a lit, Ada échoue avec block ; le processus meurt
-analytics:c21e attend l'expiration de la clé (EVENT_STREAM_CONSUMER_LEASE_TIME), prend la main
+analytics:c21e attend l'expiration de la clé (EVENT_STREAM_CONSUMER_TAKEOVER_TIME), prend la main
   reprend Ada et Bob, notés au nom de 7f3a → Ada, Bob, puis Carla
 ```
 

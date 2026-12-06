@@ -33,7 +33,7 @@ macro_rules! publications_table {
     };
 }
 
-// which stream:publish sends each stream, and until when; only with EVENT_STREAM_PUBLISHER_POLLING_LEASE_DRIVER=database
+// which stream:publish sends each stream, and until when; only with EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER=database
 #[macro_export]
 macro_rules! relays_table {
     () => {

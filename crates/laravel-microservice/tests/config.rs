@@ -37,7 +37,7 @@ fn an_unset_variable_takes_the_documented_default() {
     assert_eq!(Duration::from(microservice.consumer_wait_time), Duration::from_secs(5));
     assert_eq!(microservice.consumer_batch_count, 50);
     assert_eq!(
-        Duration::from(microservice.consumer_lease_time),
+        Duration::from(microservice.consumer_takeover_time),
         Duration::from_secs(60)
     );
     assert!(!microservice.consumer_single);

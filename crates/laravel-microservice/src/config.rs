@@ -26,8 +26,8 @@ pub struct Microservice {
     pub consumer_wait_time: ExactDuration,
     #[env("EVENT_STREAM_CONSUMER_BATCH_COUNT", default = 50)]
     pub consumer_batch_count: u32,
-    #[env("EVENT_STREAM_CONSUMER_LEASE_TIME", seconds, default = 60)]
-    pub consumer_lease_time: ExactDuration,
+    #[env("EVENT_STREAM_CONSUMER_TAKEOVER_TIME", seconds, default = 60)]
+    pub consumer_takeover_time: ExactDuration,
     #[env("EVENT_STREAM_CONSUMER_SINGLE", default = false)]
     pub consumer_single: bool,
     #[env("EVENT_STREAM_CONSUMER_ON_FAILURE", default = "block")]

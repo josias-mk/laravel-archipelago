@@ -16,10 +16,10 @@ pub struct PollingPublisher {
     #[env("EVENT_STREAM_PUBLISHER_POLLING_TIMEOUT", seconds, default = 30)]
     pub timeout: ExactDuration,
     // where the relays of the service note which one sends each stream: `database` or `redis`
-    #[env("EVENT_STREAM_PUBLISHER_POLLING_LEASE_DRIVER", default = "database")]
-    pub lease_driver: String,
-    #[env("EVENT_STREAM_PUBLISHER_POLLING_LEASE_REDIS_CONNECTION", default = "shared")]
-    pub lease_redis_connection: String,
+    #[env("EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER", default = "database")]
+    pub relay_driver: String,
+    #[env("EVENT_STREAM_PUBLISHER_POLLING_RELAY_REDIS_CONNECTION", default = "shared")]
+    pub relay_redis_connection: String,
 }
 
 impl PollingPublisher {
@@ -29,14 +29,14 @@ impl PollingPublisher {
 
     // read once: an unknown value stops the service at its start
     pub(crate) fn relays(&self, service: &str) -> laravel::Result<Relays> {
-        match self.lease_driver.as_str() {
+        match self.relay_driver.as_str() {
             "database" => Ok(Relays::Database),
             "redis" => Ok(Relays::Redis {
-                connection: self.lease_redis_connection.clone(),
+                connection: self.relay_redis_connection.clone(),
                 prefix: format!("microservice:publication-relay:{service}"),
             }),
             other => Err(laravel::Error::msg(format!(
-                "EVENT_STREAM_PUBLISHER_POLLING_LEASE_DRIVER is `{other}`; it takes `database` or `redis`"
+                "EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER is `{other}`; it takes `database` or `redis`"
             ))),
         }
     }

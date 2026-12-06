@@ -297,7 +297,7 @@ outbox vide  → pause de EVENT_STREAM_PUBLISHER_POLLING_SLEEP_TIME (3 s), comme
 
 Plusieurs `stream:publish` peuvent tourner, sur plusieurs machines : un seul envoie un flux donné à la
 fois. Celui qui le tient est noté dans la base de l'outbox (table `event_stream_publication_relays`), ou
-dans Redis avec `EVENT_STREAM_PUBLISHER_POLLING_LEASE_DRIVER=redis`. Un lot qui n'a pas de réponse du
+dans Redis avec `EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER=redis`. Un lot qui n'a pas de réponse du
 serveur en `EVENT_STREAM_PUBLISHER_POLLING_TIMEOUT` (30 s) compte comme raté. Un `stream:publish` qui
 meurt en plein lot garde son flux au plus le double (60 s), puis un autre le reprend.
 

@@ -174,14 +174,14 @@ impl RedisStreamTransport {
 
     async fn lead(&self, redis: &Connection, consumer: &Consumer, reader: &str) -> laravel::Result<Option<Lead>> {
         let key = self.lead_key(consumer.name());
-        let lease = consumer.lease_time();
+        let takeover_time = consumer.takeover_time();
         let taken: Option<String> = redis
             .command("SET")
             .arg(&key)
             .arg(reader)
             .arg("NX")
             .arg("PX")
-            .arg(millis(lease))
+            .arg(millis(takeover_time))
             .await?;
         if taken.is_none() {
             return Ok(None);
@@ -192,16 +192,16 @@ impl RedisStreamTransport {
             let (redis, held, reader) = (redis.clone(), Arc::clone(&held), reader.to_owned());
             Renewal(laravel::task::spawn(async move {
                 loop {
-                    tokio::time::sleep(third(lease)).await;
+                    tokio::time::sleep(third(takeover_time)).await;
                     let renewed = redis
                         .eval::<i64>(RENEW_LEAD)
                         .key(&key)
                         .arg(reader.as_str())
-                        .arg(millis(lease))
+                        .arg(millis(takeover_time))
                         .await;
                     match renewed {
                         Ok(1) => {}
-                        // the lease lapsed and another process leads now: this one stops before its next read
+                        // the key expired and another process leads now: this one stops before its next read
                         Ok(_) => {
                             held.store(false, Ordering::SeqCst);
                             return;
@@ -250,7 +250,7 @@ impl RedisStreamTransport {
     // several readers: what this one holds stays its own while it lives, however long a handler or a
     // wait between tries takes
     fn renew_pending(&self, redis: Connection, consumer: &Consumer, reader: &str) -> Renewal {
-        let every = third(consumer.lease_time());
+        let every = third(consumer.takeover_time());
         let (key, group, reader) = (self.config.key.clone(), consumer.name().to_owned(), reader.to_owned());
 
         Renewal(laravel::task::spawn(async move {
@@ -293,14 +293,14 @@ impl RedisStreamTransport {
         Ok(())
     }
 
-    // several readers: what a reader left unconfirmed for EVENT_STREAM_CONSUMER_LEASE_TIME is taken over
+    // several readers: what a reader left unconfirmed for EVENT_STREAM_CONSUMER_TAKEOVER_TIME is taken over
     async fn claim(&self, redis: &Connection, consumer: &Consumer, reader: &str) -> laravel::Result<Vec<StreamId>> {
         let reply: StreamAutoClaimReply = redis
             .command("XAUTOCLAIM")
             .arg(&self.config.key)
             .arg(consumer.name())
             .arg(reader)
-            .arg(millis(consumer.lease_time()))
+            .arg(millis(consumer.takeover_time()))
             .arg("0-0")
             .arg("COUNT")
             .arg(consumer.batch_count())
@@ -436,7 +436,7 @@ impl RedisStreamTransport {
         drop(renewal);
         if let Some(lead) = lead {
             drop(lead);
-            // handed over at once: the next process takes the lead without waiting for the lease to lapse
+            // handed over at once: the next process takes the lead without waiting for the key to expire
             let _: i64 = redis.eval(RELEASE_LEAD).key(self.lead_key(group)).arg(reader).await?;
         }
         if self.pending(redis, group, "-", "+", Some(reader)).await?.is_empty() {
@@ -491,7 +491,7 @@ impl StreamTransport for RedisStreamTransport {
         let group = consumer.name();
         // a name for this process only: what it leaves unconfirmed is taken over by name, never shared
         let reader = format!("{group}:{}", Uuid::new_v4());
-        let lease = consumer.lease_time();
+        let takeover_time = consumer.takeover_time();
         let mut state = State::default();
         let (mut failures, mut errors) = (0, 0);
 
@@ -501,9 +501,9 @@ impl StreamTransport for RedisStreamTransport {
                     errors = 0;
                     entries
                 }
-                // another process of the service leads: try again within a third of its lease
+                // another process of the service leads: try again within a third of the takeover time
                 Ok(None) => {
-                    pause(consumer, third(lease)).await;
+                    pause(consumer, third(takeover_time)).await;
                     continue;
                 }
                 Err(error) => {
@@ -640,9 +640,9 @@ fn ids(reply: Option<StreamReadReply>) -> Vec<StreamId> {
         .unwrap_or_default()
 }
 
-// renewals come at a third of the lease, never closer than 100 ms, even with a lease of zero
-fn third(lease: Duration) -> Duration {
-    (lease / 3).max(Duration::from_millis(100))
+// renewals come at a third of the takeover time, never closer than 100 ms, even with a takeover time of zero
+fn third(takeover_time: Duration) -> Duration {
+    (takeover_time / 3).max(Duration::from_millis(100))
 }
 
 fn error_wait(errors: u32) -> Duration {

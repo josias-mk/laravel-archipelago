@@ -543,7 +543,7 @@ async fn what_a_vanished_instance_left_is_taken_over() -> laravel::Result<()> {
     let mut bench = Bench::new();
     let iam = bench.service("iam", []).await?;
     let analytics = bench
-        .service("analytics", [("EVENT_STREAM_CONSUMER_LEASE_TIME", "0")])
+        .service("analytics", [("EVENT_STREAM_CONSUMER_TAKEOVER_TIME", "0")])
         .await?;
     let group = bench.services[1].clone();
     emit(&iam, &[42]).await?;
@@ -675,7 +675,7 @@ async fn a_single_reader_keeps_ada_before_carla_across_a_crash() -> laravel::Res
     let iam = bench.service("iam", []).await?;
     let alone = [
         ("EVENT_STREAM_CONSUMER_SINGLE", "true"),
-        ("EVENT_STREAM_CONSUMER_LEASE_TIME", "1"),
+        ("EVENT_STREAM_CONSUMER_TAKEOVER_TIME", "1"),
         ("EVENT_STREAM_CONSUMER_BACKOFF_TIMES", "0"),
     ];
     let analytics = bench.service("analytics", alone).await?;
@@ -709,7 +709,7 @@ async fn a_second_process_waits_while_the_first_reads_then_takes_over() -> larav
     let iam = bench.service("iam", []).await?;
     let alone = [
         ("EVENT_STREAM_CONSUMER_SINGLE", "true"),
-        ("EVENT_STREAM_CONSUMER_LEASE_TIME", "1"),
+        ("EVENT_STREAM_CONSUMER_TAKEOVER_TIME", "1"),
     ];
     let first = bench.service("analytics", alone).await?;
     let name = bench.services[1].clone();
@@ -738,12 +738,12 @@ async fn a_second_process_waits_while_the_first_reads_then_takes_over() -> larav
 async fn several_readers_never_take_what_a_living_one_holds() -> laravel::Result<()> {
     let mut bench = Bench::new();
     let iam = bench.service("iam", []).await?;
-    let short_lease = [("EVENT_STREAM_CONSUMER_LEASE_TIME", "1")];
-    let first = bench.service("analytics", short_lease).await?;
+    let short_takeover = [("EVENT_STREAM_CONSUMER_TAKEOVER_TIME", "1")];
+    let first = bench.service("analytics", short_takeover).await?;
     let name = bench.services[1].clone();
-    let second = bench.instance(&name, short_lease).await?;
+    let second = bench.instance(&name, short_takeover).await?;
     let (by_first, by_second) = (signups(&first).await?, signups(&second).await?);
-    // recording Ada takes three times as long as the lease
+    // recording Ada takes three times as long as the takeover time
     by_first.slow_for(42, Duration::from_secs(3));
     by_second.slow_for(42, Duration::from_secs(3));
 

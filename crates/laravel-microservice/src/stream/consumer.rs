@@ -12,7 +12,7 @@ pub struct Consumer {
     stopping: Arc<AtomicBool>,
     wait_time: Duration,
     batch_count: u32,
-    lease_time: Duration,
+    takeover_time: Duration,
     single: bool,
     backoff_times: Vec<Duration>,
 }
@@ -24,7 +24,7 @@ impl Consumer {
             stopping,
             wait_time: Duration::from(microservice.consumer_wait_time),
             batch_count: microservice.consumer_batch_count,
-            lease_time: Duration::from(microservice.consumer_lease_time),
+            takeover_time: Duration::from(microservice.consumer_takeover_time),
             single: microservice.consumer_single,
             backoff_times: microservice.consumer_backoff_times()?,
         })
@@ -48,9 +48,9 @@ impl Consumer {
         self.batch_count
     }
 
-    // EVENT_STREAM_CONSUMER_LEASE_TIME: how long what a dead process held stays its own before another takes it
-    pub fn lease_time(&self) -> Duration {
-        self.lease_time
+    // EVENT_STREAM_CONSUMER_TAKEOVER_TIME: how long what a dead process held stays its own before another takes it
+    pub fn takeover_time(&self) -> Duration {
+        self.takeover_time
     }
 
     // EVENT_STREAM_CONSUMER_SINGLE: one process of the service reads at a time, which keeps `block`'s order

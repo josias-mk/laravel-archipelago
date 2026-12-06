@@ -117,7 +117,7 @@ les nouveaux événements. Avec `block`, il attend `consumer.wait_after(échecs)
 
 Le `Consumer` porte aussi les réglages de lecture communs à tous les pilotes, que chacun applique avec
 les moyens de son serveur : `consumer.wait_time()` (attente d'un nouvel événement),
-`consumer.batch_count()` (événements lus à la fois) et `consumer.lease_time()` (délai avant de
+`consumer.batch_count()` (événements lus à la fois) et `consumer.takeover_time()` (délai avant de
 reprendre ce qu'un processus arrêté tenait).
 
 `stream:trim`, `stream:export` et `stream:replay` ajoutent chacune la leur, de la même façon.

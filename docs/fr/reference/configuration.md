@@ -22,7 +22,7 @@ une liste de durées par `_TIMES`, un nombre par `_COUNT`.
 | `EVENT_STREAM_TRANSPORT_DRIVER` | `redis` | vers quel serveur partent les événements |
 | `EVENT_STREAM_CONSUMER_WAIT_TIME` | 5 s | attente d'un nouvel événement, interrompue dès qu'il arrive |
 | `EVENT_STREAM_CONSUMER_BATCH_COUNT` | 50 | événements lus à la fois |
-| `EVENT_STREAM_CONSUMER_LEASE_TIME` | 60 s | délai avant qu'un autre processus reprenne ce qu'un processus arrêté tenait |
+| `EVENT_STREAM_CONSUMER_TAKEOVER_TIME` | 60 s | délai avant qu'un autre processus reprenne ce qu'un processus arrêté tenait |
 | `EVENT_STREAM_CONSUMER_SINGLE` | `false` | un seul processus du service lit à la fois |
 | `EVENT_STREAM_CONSUMER_ON_FAILURE` | `block` | conduite quand un handler échoue : `block`, `skip` ou `defer` |
 | `EVENT_STREAM_CONSUMER_BACKOFF_TIMES` | `2,4,8,16,32,60` | `block` : secondes d'attente avant chaque nouvel essai ; la dernière se répète |
@@ -30,8 +30,8 @@ une liste de durées par `_TIMES`, un nombre par `_COUNT`.
 | `EVENT_STREAM_PUBLISHER_DRIVER` | `polling` | comment ils partent : `polling` (outbox), `direct` |
 | `EVENT_STREAM_PUBLISHER_POLLING_SLEEP_TIME` | 3 s | `polling` : pause de `stream:publish` quand l'outbox est vide |
 | `EVENT_STREAM_PUBLISHER_POLLING_BACKOFF_TIMES` | `2,4,8,16,32,60` | `polling` : secondes d'attente avant de renvoyer un événement qui n'est pas parti ; la dernière se répète |
-| `EVENT_STREAM_PUBLISHER_POLLING_LEASE_DRIVER` | `database` | `polling` : où les `stream:publish` d'un service notent lequel envoie chaque flux : `database` (la table `event_stream_publication_relays`) ou `redis` |
-| `EVENT_STREAM_PUBLISHER_POLLING_LEASE_REDIS_CONNECTION` | `shared` | avec `redis` : la connexion, commune aux instances du service ; une clé par service et par flux, `microservice:publication-relay:{service}:{flux}` |
+| `EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER` | `database` | `polling` : où les `stream:publish` d'un service notent lequel envoie chaque flux : `database` (la table `event_stream_publication_relays`) ou `redis` |
+| `EVENT_STREAM_PUBLISHER_POLLING_RELAY_REDIS_CONNECTION` | `shared` | avec `redis` : la connexion, commune aux instances du service ; une clé par service et par flux, `microservice:publication-relay:{service}:{flux}` |
 | `EVENT_STREAM_PUBLISHER_POLLING_TIMEOUT` | 30 s | `polling` : attente maximale de la réponse du serveur pour un lot ; au-delà, le lot compte comme raté. Un flux reste tenu au plus le double |
 | `EVENT_STREAM_FAILED_DRIVER` | `redis` | où `defer` note les échecs : `redis`, `database` ; `memory` pour les tests |
 | `EVENT_STREAM_FAILED_CONNECTION` | `shared` | connexion Redis des échecs notés |
@@ -46,7 +46,7 @@ une liste de durées par `_TIMES`, un nombre par `_COUNT`.
   `block`, et `stream:skip` débloque le service. Une valeur illisible empêche le service de démarrer ;
   de même pour `EVENT_STREAM_PUBLISHER_POLLING_BACKOFF_TIMES`.
 - **`EVENT_STREAM_CONSUMER_WAIT_TIME`**, **`EVENT_STREAM_CONSUMER_BATCH_COUNT`** et
-  **`EVENT_STREAM_CONSUMER_LEASE_TIME`** valent pour tous les pilotes ; chacun les applique avec les
+  **`EVENT_STREAM_CONSUMER_TAKEOVER_TIME`** valent pour tous les pilotes ; chacun les applique avec les
   moyens de son serveur : [Redis](/fr/reference/stream-redis).
 - **`EVENT_STREAM_CONSUMER_SINGLE=true`** garde l'ordre de `block` même quand le service tourne en
   plusieurs processus, et après un redémarrage. Tous les processus du service doivent avoir la même
@@ -133,7 +133,7 @@ et chez ceux qui lisent, et l'ordre ne vaut qu'à l'intérieur d'un même flux :
 | Table | Créée avec | Contenu |
 |---|---|---|
 | `event_stream_publications` | la ligne `laravel_microservice_stream_publisher_polling::publications_table!();` | l'outbox de `polling` : les événements émis, avec leur état d'envoi |
-| `event_stream_publication_relays` | la ligne `laravel_microservice_stream_publisher_polling::relays_table!();`, avec `EVENT_STREAM_PUBLISHER_POLLING_LEASE_DRIVER=database` (le défaut) | une ligne par flux : le `stream:publish` qui l'envoie en ce moment |
+| `event_stream_publication_relays` | la ligne `laravel_microservice_stream_publisher_polling::relays_table!();`, avec `EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER=database` (le défaut) | une ligne par flux : le `stream:publish` qui l'envoie en ce moment |
 | `event_stream_consumptions` | `EVENT_STREAM_CONSUMER_HANDLE_ONCE` | traitements déjà faits |
 | `event_stream_failures` | `EVENT_STREAM_FAILED_DRIVER=database` | échecs notés par `defer` |
 

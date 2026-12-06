@@ -145,7 +145,7 @@ fn iam_relaying_in_redis() -> Application {
     iam_migrating("polling")
         .with_migrations(laravel::db::migrations!("tests/outbox-only"))
         .with_env("SERVICE_NAME", &service)
-        .with_env("EVENT_STREAM_PUBLISHER_POLLING_LEASE_DRIVER", "redis")
+        .with_env("EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER", "redis")
         .with_config(|config: &mut Config, _env: &Env| {
             config
                 .redis

@@ -32,8 +32,8 @@ fn an_unset_variable_takes_the_documented_default() {
     assert_eq!(Duration::from(polling.sleep_time), Duration::from_secs(3));
     assert_eq!(polling.backoff_times, "2,4,8,16,32,60");
     assert_eq!(Duration::from(polling.timeout), Duration::from_secs(30));
-    assert_eq!(polling.lease_driver, "database");
-    assert_eq!(polling.lease_redis_connection, "shared");
+    assert_eq!(polling.relay_driver, "database");
+    assert_eq!(polling.relay_redis_connection, "shared");
 }
 
 #[tokio::test]
@@ -53,10 +53,10 @@ async fn iam_does_not_start_with_unreadable_waits_between_two_sends() {
 
 #[tokio::test]
 async fn iam_does_not_start_with_an_unknown_place_for_its_relays() {
-    let error = boot_error([("EVENT_STREAM_PUBLISHER_POLLING_LEASE_DRIVER", "zookeeper")]).await;
+    let error = boot_error([("EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER", "zookeeper")]).await;
 
     assert!(
-        error.contains("EVENT_STREAM_PUBLISHER_POLLING_LEASE_DRIVER is `zookeeper`"),
+        error.contains("EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER is `zookeeper`"),
         "{error}"
     );
 }
@@ -64,13 +64,13 @@ async fn iam_does_not_start_with_an_unknown_place_for_its_relays() {
 #[tokio::test]
 async fn iam_does_not_note_its_relays_in_redis_without_the_connection() {
     let error = boot_error([
-        ("EVENT_STREAM_PUBLISHER_POLLING_LEASE_DRIVER", "redis"),
-        ("EVENT_STREAM_PUBLISHER_POLLING_LEASE_REDIS_CONNECTION", "relays"),
+        ("EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER", "redis"),
+        ("EVENT_STREAM_PUBLISHER_POLLING_RELAY_REDIS_CONNECTION", "relays"),
     ])
     .await;
 
     assert!(
-        error.contains("EVENT_STREAM_PUBLISHER_POLLING_LEASE_REDIS_CONNECTION names `relays`"),
+        error.contains("EVENT_STREAM_PUBLISHER_POLLING_RELAY_REDIS_CONNECTION names `relays`"),
         "{error}"
     );
 }
@@ -81,7 +81,7 @@ async fn iam_sending_directly_ignores_the_polling_settings() {
     iam()
         .with_envs([
             ("EVENT_STREAM_PUBLISHER_DRIVER", "direct"),
-            ("EVENT_STREAM_PUBLISHER_POLLING_LEASE_DRIVER", "zookeeper"),
+            ("EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER", "zookeeper"),
         ])
         .create()
         .boot()
