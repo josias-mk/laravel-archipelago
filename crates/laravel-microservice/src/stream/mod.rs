@@ -18,14 +18,15 @@ use serde_json::Value;
 pub use laravel_microservice_macros::{Event, stream_handler};
 
 pub use self::consumer::Consumer;
-pub use self::drivers::StreamDrivers;
+pub use self::handlers::OnHandleFailure;
 pub use self::publishers::{Publisher, send};
 
 #[doc(hidden)]
-pub use self::publishers::wait_after;
-
+pub use self::drivers::{AnyStreamTransport, __Publisher, __Transport, __always, __publisher, __transport};
 #[doc(hidden)]
 pub use self::handlers::{__Handler, __call, __event};
+#[doc(hidden)]
+pub use self::publishers::AnyPublisher;
 
 pub trait Event: Serialize + DeserializeOwned + Clone + Send + Sync + 'static {
     const NAME: &'static str;
@@ -57,10 +58,27 @@ pub struct Envelope {
     pub name: String,
     pub payload: Value,
     pub headers: BTreeMap<String, String>,
-    pub emitted_at: String,
+    #[serde(with = "microseconds")]
+    pub emitted_at: Timestamp,
     pub recipients: Vec<String>,
     pub stream: String,
     pub version: u32,
+}
+
+// written in UTC with six digits of the second, such as 2026-12-02T09:14:03.512000Z, as the other languages read it
+mod microseconds {
+    use laravel::time::Timestamp;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(at: &Timestamp, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&at.strftime("%Y-%m-%dT%H:%M:%S%.6fZ"))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Timestamp, D::Error> {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
 }
 
 // where `stream:skip --until` stops: a date, or an entry of the driver's own, such as `1733130000000-0` in Redis

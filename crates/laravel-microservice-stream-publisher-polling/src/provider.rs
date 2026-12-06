@@ -1,9 +1,10 @@
 use laravel::config::{Config, Env};
 use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
-use laravel_microservice::{Microservice, RegistrarExt};
+use laravel_microservice::Microservice;
 
-use crate::config::{PollingPublisher, Relays};
+use crate::NAME;
+use crate::config::{PollingPublisher, RelayDriver, Relays};
 use crate::polling::Polling;
 
 pub struct PollingPublisherServiceProvider;
@@ -15,20 +16,10 @@ impl ServiceProvider for PollingPublisherServiceProvider {
 
     fn register(&self, app: &mut Registrar) {
         app.discover(env!("CARGO_CRATE_NAME"));
-        app.stream().publisher("polling", |app: Container| {
-            let polling = Polling::new(
-                &app.config().section::<Microservice>().name,
-                app.config().section::<PollingPublisher>(),
-            );
-
-            async move { polling }
-        });
 
         // migrate creates only the tables this service's choices need
-        let microservice = app.config().section::<Microservice>();
-        if microservice.publisher_driver == "polling" {
-            let config = app.config().section::<PollingPublisher>();
-            let relays_in_database = matches!(config.relays(&microservice.name), Ok(Relays::Database));
+        if app.config().section::<Microservice>().publisher_driver == NAME {
+            let relays_in_database = app.config().section::<PollingPublisher>().relay_driver == RelayDriver::Database;
             app.migrations()
                 .add(laravel::db::migrations!("database/publications"));
             if relays_in_database {
@@ -37,17 +28,15 @@ impl ServiceProvider for PollingPublisherServiceProvider {
         }
     }
 
-    // its settings are read only when the service sends with it
+    // the relays share their holds there: a missing connection would only show at the first send
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
-        let microservice = app.config().section::<Microservice>();
-        if microservice.publisher_driver != "polling" {
+        let config = app.config();
+        let microservice = config.section::<Microservice>();
+        if microservice.publisher_driver != NAME {
             return Ok(());
         }
-        let config = app.config().section::<PollingPublisher>();
-        config.backoff_times()?;
-        // the relays share their holds there: a missing connection would only show at the first send
-        if let Relays::Redis { connection, .. } = config.relays(&microservice.name)?
-            && !app.config().redis.connections.contains_key(&connection)
+        if let Relays::Redis { connection, .. } = config.section::<PollingPublisher>().relays(&microservice.name)
+            && !config.redis.connections.contains_key(&connection)
         {
             return Err(laravel::Error::msg(format!(
                 "EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER is `redis`, but \
@@ -58,4 +47,16 @@ impl ServiceProvider for PollingPublisherServiceProvider {
 
         Ok(())
     }
+}
+
+// a service has `polling` once it registered this provider, which sets the PollingPublisher section
+laravel_microservice::stream_publisher! {
+    name: NAME,
+    enabled: |config: &Config| config.get::<PollingPublisher>().is_some(),
+    make: |app: Container| async move {
+        Ok(Polling::new(
+            &app.config().section::<Microservice>().name,
+            app.config().section::<PollingPublisher>(),
+        ))
+    },
 }

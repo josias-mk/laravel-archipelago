@@ -11,7 +11,7 @@ use laravel::redis::{self, Connection};
 use laravel::testing::prelude::*;
 use laravel_microservice::stream::{Event, Published, StreamTransport, stream_handler};
 use laravel_microservice::testing::streams;
-use laravel_microservice::{MicroserviceServiceProvider, RegistrarExt};
+use laravel_microservice::{Microservice, MicroserviceServiceProvider};
 use laravel_microservice_stream_transport_redis::{RedisStream, RedisStreamServiceProvider, RedisStreamTransport};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -115,9 +115,9 @@ impl Bench {
                 config
                     .redis
                     .add_connection("down", ConnectionConfig::new("redis://127.0.0.1:1/5"));
+                config.section_mut::<Microservice>().discover(env!("CARGO_CRATE_NAME"));
             })
             .with_services(|app| {
-                app.stream().discover(env!("CARGO_CRATE_NAME"));
                 app.instance(Signups::default());
             })
             .create();
@@ -699,6 +699,26 @@ async fn a_single_reader_keeps_ada_before_carla_across_a_crash() -> laravel::Res
     let restarted = consume(&analytics);
     eventually("Ada, Bob, then Carla", async || Ok(recorded.all() == [42, 7, 9])).await?;
     restarted.abort();
+
+    bench.clean(&iam).await
+}
+
+// Redis refuses a key that lives 0 ms: the lead lives at least 1 ms, as Laravel Rust counts lifetimes
+#[tokio::test]
+async fn a_single_reader_reads_with_a_takeover_time_of_zero() -> laravel::Result<()> {
+    let mut bench = Bench::new();
+    let iam = bench.service("iam", []).await?;
+    let alone = [
+        ("EVENT_STREAM_CONSUMER_SINGLE", "true"),
+        ("EVENT_STREAM_CONSUMER_TAKEOVER_TIME", "0"),
+    ];
+    let analytics = bench.service("analytics", alone).await?;
+    let recorded = signups(&analytics).await?;
+
+    let reading = consume(&analytics);
+    emit(&iam, &[42]).await?;
+    eventually("Ada is recorded", async || Ok(recorded.all() == [42])).await?;
+    reading.abort();
 
     bench.clean(&iam).await
 }

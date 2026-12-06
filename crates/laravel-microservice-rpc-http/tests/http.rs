@@ -13,7 +13,7 @@ use laravel::time::ToSpan;
 use laravel::validation::Validate;
 use laravel_microservice::rpc::{self, Message, RejectReplays, Unavailable, answers};
 use laravel_microservice::{Microservice, MicroserviceServiceProvider};
-use laravel_microservice_rpc_http::RpcHttpServiceProvider;
+use laravel_microservice_rpc_http::{RpcHttp, RpcHttpServiceProvider};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -333,7 +333,7 @@ fn analytics<const N: usize>(iam: &str, envs: [(&str, &str); N]) -> Application 
             config
                 .redis
                 .add_connection("shared", ConnectionConfig::new("redis://127.0.0.1:6379/5"));
-            config.section_mut::<Microservice>().service("iam", iam);
+            config.section_mut::<RpcHttp>().service("iam", iam);
         })
         .create()
 }

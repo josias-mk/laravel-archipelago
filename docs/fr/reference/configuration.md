@@ -65,7 +65,14 @@ une liste de durées par `_TIMES`, un nombre par `_COUNT`.
   [ce que le paquet garantit](/fr/talk/events#ce-que-le-paquet-garantit). `polling` vient de la
   bibliothèque `laravel-microservice-stream-publisher-polling`, avec ses réglages
   `EVENT_STREAM_PUBLISHER_POLLING_*` : un service qui l'oublie refuse de démarrer au lieu de perdre ses
-  événements. Ces réglages ne sont lus qu'avec `polling`.
+  événements. Une valeur illisible de ces réglages empêche le service de démarrer, même s'il envoie
+  avec `direct`, dès que la bibliothèque est enregistrée.
+- **`RPC_DRIVER`** doit nommer un pilote d'appels enregistré, dès que le service en a enregistré un :
+  sinon il refuse de démarrer et liste ceux qu'il a. Un service sans aucun pilote d'appels, qui n'appelle
+  personne, démarre quelle que soit la valeur.
+- Une valeur illisible d'un réglage à choix fermé (`EVENT_STREAM_CONSUMER_ON_FAILURE`,
+  `EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER`) ou d'une liste d'attentes empêche le service de
+  démarrer. Laravel Rust signale alors tous les réglages illisibles d'un coup.
 - **`EVENT_STREAM_CONSUMER_HANDLE_ONCE=true`** crée la table `event_stream_consumptions` et permet à un handler de
   porter [`handle_once`](/fr/talk/events#ce-que-le-paquet-garantit). Sans ce réglage, un service qui a
   un handler marqué refuse de démarrer : il se croirait protégé sans l'être.
@@ -84,12 +91,12 @@ savent pas dire :
 ```rust
 // services/analytics/src/config/microservice.rs
 use laravel::config::{Config, Env};
-use laravel_microservice::Microservice;
+use laravel_microservice_rpc_http::RpcHttp;
 
 pub fn microservice(config: &mut Config, env: &Env) {
-    // les services qu'analytics appelle
+    // l'adresse des services qu'analytics appelle : elle appartient au pilote HTTP
     config
-        .section_mut::<Microservice>()
+        .section_mut::<RpcHttp>()
         .service("iam", env.require::<String>("IAM_HOST"));
 }
 ```

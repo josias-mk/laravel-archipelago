@@ -4,12 +4,13 @@ use std::sync::{Arc, Mutex};
 use laravel::config::redis::ConnectionConfig;
 use laravel::config::{Config, Env};
 use laravel::console::Signal;
+use laravel::container::Container;
 use laravel::db::{self, col, values};
 use laravel::foundation::ApplicationBuilder;
 use laravel::redis;
 use laravel::testing::prelude::*;
 use laravel_microservice::stream::{Consumer, Envelope, Event, Published, StreamTransport};
-use laravel_microservice::{Microservice, MicroserviceServiceProvider, RegistrarExt};
+use laravel_microservice::{Microservice, MicroserviceServiceProvider};
 use laravel_microservice_stream_publisher_polling::PollingPublisherServiceProvider;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -90,6 +91,13 @@ impl StreamTransport for Recording {
     }
 }
 
+// each application of a test records into its own server, which it keeps in its container
+laravel_microservice::stream_transport! {
+    name: "recording",
+    enabled: |_config: &Config| true,
+    make: |app: Container| async move { Ok(Recording(Arc::clone(&app.resolve::<ServerHandle>().await?.0))) },
+}
+
 // each test has its own SQLite file, migrated like an application's database; the tables come from the library
 fn iam_with(publisher: &str) -> ApplicationBuilder {
     let database = format!(
@@ -97,16 +105,13 @@ fn iam_with(publisher: &str) -> ApplicationBuilder {
         env!("CARGO_TARGET_TMPDIR"),
         Uuid::new_v4()
     );
-    let server = Arc::new(Server::default());
-    // the drivers list is one for the whole process: each test registers its own name
-    let transport = format!("recording-{}", Uuid::new_v4());
 
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs([
             ("SERVICE_NAME", "iam"),
             ("DATABASE_URL", database.as_str()),
-            ("EVENT_STREAM_TRANSPORT_DRIVER", transport.as_str()),
+            ("EVENT_STREAM_TRANSPORT_DRIVER", "recording"),
             ("EVENT_STREAM_PUBLISHER_DRIVER", publisher),
             ("EVENT_STREAM_PUBLISHER_POLLING_BACKOFF_TIMES", "0"),
         ])
@@ -114,14 +119,8 @@ fn iam_with(publisher: &str) -> ApplicationBuilder {
             providers.add(MicroserviceServiceProvider);
             providers.add(PollingPublisherServiceProvider);
         })
-        .with_services(move |app| {
-            let shared = Arc::clone(&server);
-            app.stream().extend(&transport, move |_| {
-                let server = Arc::clone(&shared);
-
-                async move { Ok(Recording(server)) }
-            });
-            app.instance(ServerHandle(server));
+        .with_services(|app| {
+            app.instance(ServerHandle(Arc::new(Server::default())));
         })
 }
 

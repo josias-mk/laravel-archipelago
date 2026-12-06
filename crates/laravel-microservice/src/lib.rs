@@ -1,13 +1,13 @@
 mod config;
 mod console;
-mod container;
 mod foundation;
+mod sync;
 pub mod rpc;
 pub mod stream;
 pub mod testing;
+pub mod wait;
 
-pub use config::Microservice;
-pub use container::registrar::RegistrarExt;
+pub use config::{AnswerStore, Microservice};
 pub use foundation::provider::MicroserviceServiceProvider;
 pub use foundation::{Interceptors, WithInterceptors};
 
@@ -16,5 +16,11 @@ pub mod __private {
     pub use inventory;
     pub use serde_json;
 
-    pub use crate::config::backoff_times;
+    // a lifetime as Redis' `PX` and `PEXPIRE` take it, by Laravel Rust's rule: at least one millisecond, since
+    // Redis rejects zero, and at most half of a signed 64-bit time, so adding it to now never overflows
+    pub fn redis_milliseconds(lifetime: std::time::Duration) -> u64 {
+        u64::try_from(lifetime.as_millis())
+            .unwrap_or(u64::MAX)
+            .clamp(1, i64::MAX as u64 / 2)
+    }
 }

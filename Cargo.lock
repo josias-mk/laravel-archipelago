@@ -1705,6 +1705,7 @@ dependencies = [
 name = "laravel-microservice"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "inventory",
  "laravel-microservice-macros",
  "laravel-rust",

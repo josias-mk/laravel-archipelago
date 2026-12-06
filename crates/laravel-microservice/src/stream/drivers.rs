@@ -1,17 +1,18 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::future::Future;
-use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, LazyLock};
 
+use futures_util::future::BoxFuture;
+use laravel::config::Config;
 use laravel::container::Container;
 
 use crate::stream::publishers::{AnyPublisher, Direct};
 use crate::stream::transports::{Discard, Memory};
 use crate::stream::{Consumer, Envelope, Position, Published, Publisher, StreamStatus, StreamTransport};
 
-type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
-pub(crate) trait AnyStreamTransport: Send + Sync {
+// StreamTransport in a form a catalogue can hold
+#[doc(hidden)]
+pub trait AnyStreamTransport: Send + Sync {
     fn publish<'a>(&'a self, envelopes: &'a [Envelope]) -> BoxFuture<'a, Published>;
 
     fn consume<'a>(&'a self, consumer: &'a Consumer) -> BoxFuture<'a, laravel::Result<()>>;
@@ -51,123 +52,121 @@ impl<T: StreamTransport> AnyStreamTransport for T {
     }
 }
 
-type Factory = Box<dyn Fn(Container) -> BoxFuture<'static, laravel::Result<Arc<dyn AnyStreamTransport>>> + Send + Sync>;
-type PublisherFactory =
-    Box<dyn Fn(Container) -> BoxFuture<'static, laravel::Result<Arc<dyn AnyPublisher>>> + Send + Sync>;
+// A transport a library declares with `stream_transport!`: the catalogue is fixed when the program is built, as
+// Laravel Rust's notification channels; an application has the transport only once `enabled` says so, that is
+// once it registered the library's provider
+type MadeTransport = BoxFuture<'static, laravel::Result<Arc<dyn AnyStreamTransport>>>;
+type MadePublisher = BoxFuture<'static, laravel::Result<Arc<dyn AnyPublisher>>>;
 
-pub struct StreamDrivers {
-    factories: HashMap<String, Factory>,
-    publishers: HashMap<String, PublisherFactory>,
-    crates: BTreeSet<String>,
+#[doc(hidden)]
+pub struct __Transport {
+    pub name: &'static str,
+    pub enabled: fn(&Config) -> bool,
+    pub make: fn(Container) -> MadeTransport,
 }
 
-impl Default for StreamDrivers {
-    fn default() -> Self {
-        let mut drivers = Self {
-            factories: HashMap::new(),
-            publishers: HashMap::new(),
-            crates: BTreeSet::from(["app".to_owned()]),
-        };
-        drivers
-            .extend("memory", |_| async { Ok(Memory::default()) })
-            .extend("discard", |_| async { Ok(Discard) })
-            .publisher("direct", |_| async { Ok(Direct) });
+inventory::collect!(__Transport);
 
-        drivers
-    }
+#[doc(hidden)]
+pub struct __Publisher {
+    pub name: &'static str,
+    pub enabled: fn(&Config) -> bool,
+    pub make: fn(Container) -> MadePublisher,
 }
 
-impl StreamDrivers {
-    pub fn extend<T, F, Fut>(&mut self, name: &str, factory: F) -> &mut Self
-    where
-        T: StreamTransport,
-        F: Fn(Container) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = laravel::Result<T>> + Send + 'static,
-    {
-        self.factories.insert(
-            name.to_owned(),
-            Box::new(move |app| {
-                let transport = factory(app);
+inventory::collect!(__Publisher);
 
-                Box::pin(async move { Ok(Arc::new(transport.await?) as Arc<dyn AnyStreamTransport>) })
-            }),
-        );
-
-        self
-    }
-
-    // EVENT_STREAM_PUBLISHER_DRIVER: how an emitted event leaves the service
-    pub fn publisher<T, F, Fut>(&mut self, name: &str, factory: F) -> &mut Self
-    where
-        T: Publisher,
-        F: Fn(Container) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = laravel::Result<T>> + Send + 'static,
-    {
-        self.publishers.insert(
-            name.to_owned(),
-            Box::new(move |app| {
-                let publisher = factory(app);
-
-                Box::pin(async move { Ok(Arc::new(publisher.await?) as Arc<dyn AnyPublisher>) })
-            }),
-        );
-
-        self
-    }
-
-    pub(crate) fn has_publisher(&self, name: &str) -> bool {
-        self.publishers.contains_key(name)
-    }
-
-    pub fn discover(&mut self, crate_name: &str) -> &mut Self {
-        self.crates.insert(crate_name.to_owned());
-
-        self
-    }
-
-    pub(crate) fn has(&self, name: &str) -> bool {
-        self.factories.contains_key(name)
-    }
-
-    pub(crate) fn discovers(&self, crate_name: &str) -> bool {
-        self.crates.contains(crate_name)
-    }
+#[doc(hidden)]
+pub fn __transport<T: StreamTransport>(made: impl Future<Output = laravel::Result<T>> + Send + 'static) -> MadeTransport {
+    Box::pin(async move { Ok(Arc::new(made.await?) as Arc<dyn AnyStreamTransport>) })
 }
 
-// one list for the whole process: a package can't add a list to Laravel Rust's Registrar
-static STREAM_DRIVERS: OnceLock<Mutex<StreamDrivers>> = OnceLock::new();
-
-pub(crate) fn stream_drivers() -> MutexGuard<'static, StreamDrivers> {
-    STREAM_DRIVERS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+#[doc(hidden)]
+pub fn __publisher<T: Publisher>(made: impl Future<Output = laravel::Result<T>> + Send + 'static) -> MadePublisher {
+    Box::pin(async move { Ok(Arc::new(made.await?) as Arc<dyn AnyPublisher>) })
 }
 
-pub(crate) async fn resolve(app: Container, name: String) -> laravel::Result<Arc<dyn AnyStreamTransport>> {
-    let make = {
-        let drivers = stream_drivers();
-        let factory = drivers
-            .factories
-            .get(&name)
-            .ok_or_else(|| laravel::Error::msg(format!("unknown stream driver: {name}")))?;
+#[doc(hidden)]
+pub fn __always(_config: &Config) -> bool {
+    true
+}
 
-        factory(app)
+inventory::submit! {
+    __Transport { name: "memory", enabled: __always, make: |_| __transport(async { Ok(Memory::default()) }) }
+}
+
+inventory::submit! {
+    __Transport { name: "discard", enabled: __always, make: |_| __transport(async { Ok(Discard) }) }
+}
+
+inventory::submit! {
+    __Publisher { name: "direct", enabled: __always, make: |_| __publisher(async { Ok(Direct) }) }
+}
+
+fn transports() -> &'static HashMap<&'static str, &'static __Transport> {
+    static INDEX: LazyLock<HashMap<&'static str, &'static __Transport>> =
+        LazyLock::new(|| inventory::iter::<__Transport>().map(|driver| (driver.name, driver)).collect());
+
+    &INDEX
+}
+
+fn publishers() -> &'static HashMap<&'static str, &'static __Publisher> {
+    static INDEX: LazyLock<HashMap<&'static str, &'static __Publisher>> =
+        LazyLock::new(|| inventory::iter::<__Publisher>().map(|driver| (driver.name, driver)).collect());
+
+    &INDEX
+}
+
+pub(crate) fn has_transport(config: &Config, name: &str) -> bool {
+    transports().get(name).is_some_and(|driver| (driver.enabled)(config))
+}
+
+pub(crate) fn has_publisher(config: &Config, name: &str) -> bool {
+    publishers().get(name).is_some_and(|driver| (driver.enabled)(config))
+}
+
+pub(crate) async fn resolve(app: Container, name: &str) -> laravel::Result<Arc<dyn AnyStreamTransport>> {
+    let driver = transports()
+        .get(name)
+        .filter(|driver| (driver.enabled)(app.config()))
+        .ok_or_else(|| laravel::Error::msg(format!("unknown stream driver: {name}")))?;
+
+    (driver.make)(app).await
+}
+
+pub(crate) async fn resolve_publisher(app: Container, name: &str) -> laravel::Result<Arc<dyn AnyPublisher>> {
+    let driver = publishers()
+        .get(name)
+        .filter(|driver| (driver.enabled)(app.config()))
+        .ok_or_else(|| laravel::Error::msg(format!("unknown stream publisher: {name}")))?;
+
+    (driver.make)(app).await
+}
+
+// declares a stream transport of a library, found by its name in EVENT_STREAM_TRANSPORT_DRIVER
+#[macro_export]
+macro_rules! stream_transport {
+    (name: $name:expr, enabled: $enabled:expr, make: $make:expr $(,)?) => {
+        $crate::__private::inventory::submit! {
+            $crate::stream::__Transport {
+                name: $name,
+                enabled: $enabled,
+                make: |app| $crate::stream::__transport(($make)(app)),
+            }
+        }
     };
-
-    make.await
 }
 
-pub(crate) async fn resolve_publisher(app: Container, name: String) -> laravel::Result<Arc<dyn AnyPublisher>> {
-    let make = {
-        let drivers = stream_drivers();
-        let factory = drivers
-            .publishers
-            .get(&name)
-            .ok_or_else(|| laravel::Error::msg(format!("unknown stream publisher: {name}")))?;
-
-        factory(app)
+// declares a stream publisher of a library, found by its name in EVENT_STREAM_PUBLISHER_DRIVER
+#[macro_export]
+macro_rules! stream_publisher {
+    (name: $name:expr, enabled: $enabled:expr, make: $make:expr $(,)?) => {
+        $crate::__private::inventory::submit! {
+            $crate::stream::__Publisher {
+                name: $name,
+                enabled: $enabled,
+                make: |app| $crate::stream::__publisher(($make)(app)),
+            }
+        }
     };
-
-    make.await
 }

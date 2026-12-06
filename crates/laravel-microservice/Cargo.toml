@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 laravel-microservice-macros.workspace = true
 laravel-rust = { workspace = true, features = ["database", "redis"] }
+futures-util.workspace = true
 inventory.workspace = true
 serde.workspace = true
 serde_json.workspace = true

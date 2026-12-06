@@ -1,10 +1,11 @@
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use laravel::container::Inject;
 
 use crate::stream::handlers::deliver;
 use crate::stream::streams::Streams;
 use crate::stream::{Envelope, Event, emit};
+use crate::sync::lock;
 
 pub async fn fake() -> StreamFake {
     let streams = laravel::resolve::<Streams>()
@@ -112,8 +113,4 @@ impl FakeStreams {
     pub(crate) fn record(&self, envelope: Envelope) {
         lock(&self.envelopes).push(envelope);
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

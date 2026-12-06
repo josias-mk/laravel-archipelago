@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use laravel::container::Container;
 use tokio::sync::OnceCell;
@@ -8,6 +8,7 @@ use crate::stream::drivers::{self, AnyStreamTransport};
 use crate::stream::failures::Failures;
 use crate::stream::publishers::AnyPublisher;
 use crate::stream::{Envelope, Published};
+use crate::sync::lock;
 use crate::testing::streams::FakeStreams;
 
 pub(crate) struct Streams {
@@ -32,7 +33,7 @@ impl Streams {
     pub(crate) async fn transport(&self) -> laravel::Result<&Arc<dyn AnyStreamTransport>> {
         self.transport
             .get_or_try_init(|| {
-                let driver = self.app.config().section::<Microservice>().transport_driver.clone();
+                let driver = &self.app.config().section::<Microservice>().transport_driver;
 
                 drivers::resolve(self.app.clone(), driver)
             })
@@ -42,7 +43,7 @@ impl Streams {
     pub(crate) async fn publisher(&self) -> laravel::Result<&Arc<dyn AnyPublisher>> {
         self.publisher
             .get_or_try_init(|| {
-                let driver = self.app.config().section::<Microservice>().publisher_driver.clone();
+                let driver = &self.app.config().section::<Microservice>().publisher_driver;
 
                 drivers::resolve_publisher(self.app.clone(), driver)
             })
@@ -89,8 +90,4 @@ impl Streams {
     pub(crate) fn remove_fake(&self, fake: &Arc<FakeStreams>) {
         lock(&self.fakes).retain(|active| !Arc::ptr_eq(active, fake));
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

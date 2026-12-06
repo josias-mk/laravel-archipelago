@@ -68,14 +68,15 @@ squelette de Laravel Rust passe ses routes à `with_routing` :
 use common::iam::shadows::UserShadow;
 use laravel::config::{Config, Env};
 use laravel_microservice::Microservice;
+use laravel_microservice_rpc_http::RpcHttp;
 
 pub fn microservice(config: &mut Config, env: &Env) {
-    let microservice = config.section_mut::<Microservice>();
-
-    // les services qu'analytics appelle
-    microservice.service("iam", env.require::<String>("IAM_HOST"));
+    // l'adresse des services qu'analytics appelle, que seul le pilote HTTP utilise
+    config
+        .section_mut::<RpcHttp>()
+        .service("iam", env.require::<String>("IAM_HOST"));
     // l'utilisateur d'une demande est lu dans cette copie
-    microservice.keep::<UserShadow>();
+    config.section_mut::<Microservice>().keep::<UserShadow>();
 }
 ```
 

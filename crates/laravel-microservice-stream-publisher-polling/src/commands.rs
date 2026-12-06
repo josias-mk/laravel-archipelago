@@ -1,12 +1,10 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
-
 use laravel::config::Section;
 use laravel::console::{Console, command};
 use laravel::db::{self, col};
+use laravel::time::{Dates, ToSpan};
 use laravel_microservice::Microservice;
 
+use crate::NAME;
 use crate::config::{PollingPublisher, Relays};
 use crate::polling::{OUTBOX, Polling, RELAYS};
 
@@ -17,26 +15,20 @@ pub async fn stream_publish(
     config: Section<PollingPublisher>,
     console: &mut Console,
 ) -> laravel::Result<()> {
-    if microservice.publisher_driver != "polling" {
+    if microservice.publisher_driver != NAME {
         console.info(format!(
             "EVENT_STREAM_PUBLISHER_DRIVER is `{}`, which sends from emit(): stream:publish has nothing to do",
             microservice.publisher_driver
         ));
         return Ok(());
     }
-    let polling = Polling::new(&microservice.name, &config)?;
+    let polling = Polling::new(&microservice.name, &config);
     tables_exist(polling.relays()).await?;
 
     let shutdown = console.trap_shutdown()?;
-    let stopping = Arc::new(AtomicBool::new(false));
-    let stop = Arc::clone(&stopping);
-    let _watcher = tokio::spawn(async move {
-        shutdown.wait().await;
-        stop.store(true, Ordering::SeqCst);
-    });
     console.info(format!("{} sends its events from its outbox", microservice.name));
 
-    polling.run(&stopping).await
+    polling.run(&shutdown).await
 }
 
 /// Delete the outbox rows sent more than some days ago.
@@ -47,9 +39,7 @@ pub async fn stream_prune_publications(
     days: u32,
     console: &mut Console,
 ) -> laravel::Result<()> {
-    let before = laravel::now()
-        .timestamp()
-        .checked_sub(Duration::from_secs(u64::from(days) * 86_400))?;
+    let before = laravel::now().minus(i64::from(days).days()).timestamp();
     let deleted = db::table(OUTBOX)
         .filter(col("published_at").lt(before))
         .delete()

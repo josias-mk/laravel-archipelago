@@ -37,6 +37,12 @@ impl RpcTransport for HttpTransport {
             return Err(unavailable(call, "put aside after failed calls".to_owned()));
         }
 
+        let host = self.config.host(&call.service).ok_or_else(|| {
+            laravel::Error::msg(format!(
+                "{} isn't a service this one calls: declare its address with `RpcHttp::service`",
+                call.service
+            ))
+        })?;
         let path = self
             .config
             .path(&call.service, &call.version.to_string(), &call.message);
@@ -45,7 +51,7 @@ impl RpcTransport for HttpTransport {
         let timestamp = laravel::now().timestamp().as_second().to_string();
         let signature = sign(&self.config.secret, &timestamp, &path, &body, &context)?;
 
-        let response = client::post(format!("{}{path}", call.host.trim_end_matches('/')))
+        let response = client::post(format!("{}{path}", host.trim_end_matches('/')))
             .accept_json()
             .header("x-rpc-timestamp", timestamp)
             .header("x-rpc-context", context)

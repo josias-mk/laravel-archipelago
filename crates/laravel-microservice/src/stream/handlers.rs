@@ -1,16 +1,15 @@
-use std::future::Future;
-use std::pin::Pin;
+use std::collections::HashMap;
+use std::str::FromStr;
+use std::sync::LazyLock;
 
+use futures_util::future::BoxFuture;
 use laravel::container::{Callback, CallbackResult};
 use serde_json::Value;
 
 use crate::Microservice;
-use crate::stream::drivers::stream_drivers;
 use crate::stream::failures::Failure;
 use crate::stream::streams::Streams;
 use crate::stream::{Envelope, Event};
-
-type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 #[doc(hidden)]
 pub struct __Handler {
@@ -23,28 +22,42 @@ pub struct __Handler {
 
 inventory::collect!(__Handler);
 
-fn handlers(event: &str) -> Vec<&'static __Handler> {
-    let drivers = stream_drivers();
+// every handler of the program, by event name, gathered once; the service runs those of the crates it discovered
+fn handlers<'a>(microservice: &'a Microservice, event: &str) -> impl Iterator<Item = &'static __Handler> + 'a {
+    static BY_EVENT: LazyLock<HashMap<&'static str, Vec<&'static __Handler>>> = LazyLock::new(|| {
+        let mut by_event: HashMap<_, Vec<_>> = HashMap::new();
+        for handler in inventory::iter::<__Handler>() {
+            by_event.entry(handler.event).or_default().push(handler);
+        }
 
-    inventory::iter::<__Handler>()
-        .filter(|handler| handler.event == event && drivers.discovers(handler.crate_name))
-        .collect()
+        by_event
+    });
+
+    BY_EVENT
+        .get(event)
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(|handler| microservice.runs_handlers_of(handler.crate_name))
 }
 
+// EVENT_STREAM_CONSUMER_ON_FAILURE: what a handler's failure does to the event
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OnHandleFailure {
+pub enum OnHandleFailure {
     Block,
     Skip,
     Defer,
 }
 
-impl OnHandleFailure {
-    pub(crate) fn parse(value: &str) -> Option<Self> {
+impl FromStr for OnHandleFailure {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, String> {
         match value {
-            "block" => Some(Self::Block),
-            "skip" => Some(Self::Skip),
-            "defer" => Some(Self::Defer),
-            _ => None,
+            "block" => Ok(Self::Block),
+            "skip" => Ok(Self::Skip),
+            "defer" => Ok(Self::Defer),
+            _ => Err(format!("`{value}` isn't one of: block, skip, defer")),
         }
     }
 }
@@ -52,22 +65,17 @@ impl OnHandleFailure {
 // block stops at the first failure and fails, so the driver doesn't acknowledge; skip and defer run every
 // handler and succeed, defer noting each handler that failed
 pub(crate) async fn deliver(envelope: &Envelope) -> laravel::Result<()> {
-    let microservice = laravel::config().section::<Microservice>().clone();
+    let config = laravel::config();
+    let microservice = config.section::<Microservice>();
     if !envelope.recipients.is_empty() && !envelope.recipients.contains(&microservice.name) {
         return Ok(());
     }
-    let conduct = OnHandleFailure::parse(&microservice.consumer_on_failure).ok_or_else(|| {
-        laravel::Error::msg(format!(
-            "EVENT_STREAM_CONSUMER_ON_FAILURE is `{}`; it takes `block`, `skip` or `defer`",
-            microservice.consumer_on_failure
-        ))
-    })?;
 
-    for handler in handlers(&envelope.name) {
+    for handler in handlers(microservice, &envelope.name) {
         let Err(error) = run(handler, envelope, &microservice.name).await else {
             continue;
         };
-        match conduct {
+        match microservice.consumer_on_failure {
             OnHandleFailure::Block => return Err(error),
             OnHandleFailure::Skip => laravel::report(error),
             OnHandleFailure::Defer => {
@@ -97,12 +105,12 @@ async fn run(handler: &__Handler, envelope: &Envelope, service: &str) -> laravel
 
 // `None` when no handler of the service bears that name any more, such as after a rename
 pub(crate) async fn retry(failure: &Failure) -> Option<laravel::Result<()>> {
-    let handler = handlers(&failure.envelope.name)
-        .into_iter()
-        .find(|handler| (handler.function)() == failure.handler_name)?;
-    let service = laravel::config().section::<Microservice>().name.clone();
+    let config = laravel::config();
+    let microservice = config.section::<Microservice>();
+    let handler =
+        handlers(microservice, &failure.envelope.name).find(|handler| (handler.function)() == failure.handler_name)?;
 
-    Some(run(handler, &failure.envelope, &service).await)
+    Some(run(handler, &failure.envelope, &microservice.name).await)
 }
 
 #[doc(hidden)]

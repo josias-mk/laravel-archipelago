@@ -18,7 +18,8 @@ pub struct Envelope {
     pub name: String,
     pub payload: serde_json::Value,
     pub headers: std::collections::BTreeMap<String, String>,
-    pub emitted_at: String,
+    // écrite en UTC avec six chiffres après la seconde : 2026-12-02T09:14:03.512000Z
+    pub emitted_at: laravel::time::Timestamp,
     pub recipients: Vec<String>,
     pub stream: String,
     pub version: u32,
@@ -44,14 +45,12 @@ pub trait StreamTransport: Send + Sync + 'static {
 | `consume` | lire jusqu'à ce que `consumer.stopping()` soit vrai |
 
 `consume` garde une position de lecture par `consumer.name()`, remet chaque enveloppe à
-`consumer.deliver()` et ne l'acquitte que si cet appel réussit.
+`consumer.deliver()` et ne l'acquitte que si cet appel réussit. Entre deux essais, il attend par
+`consumer.pause(durée)`, qui s'arrête dès que `stream:consume` doit s'arrêter.
 
-Le pilote s'enregistre par `app.stream().extend(nom, fabrique)`, depuis le fournisseur de sa
-bibliothèque, comme Laravel Rust enregistre un envoi de mails par `app.mail().extend("postmark", …)`.
-Un flux l'utilise avec `EVENT_STREAM_TRANSPORT_DRIVER=nom`, comme `MAIL_MAILER=postmark` choisit cet envoi. La
-fabrique ne tourne qu'au premier événement. `app.stream()` vient du trait
-`laravel_microservice::RegistrarExt`, que le fournisseur importe ;
-[la fin de cette page](#ou-le-paquet-range-les-pilotes) montre où le paquet range les pilotes.
+Le pilote se déclare par `laravel_microservice::stream_transport!`, dans sa bibliothèque, et un service
+le choisit avec `EVENT_STREAM_TRANSPORT_DRIVER=nom`. [La fin de cette page](#ou-le-paquet-range-les-pilotes)
+montre comment le paquet le retrouve.
 
 La conduite après un échec ne demande rien au pilote : `consumer.deliver()` l'applique. Avec `block`,
 il échoue au premier handler en échec, et le pilote laisse l'événement en attente pour le relire. Avec
@@ -127,7 +126,6 @@ reprendre ce qu'un processus arrêté tenait).
 ```rust
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Call {
-    pub host: String,
     pub service: String,
     pub message: String,
     pub version: u32,
@@ -140,8 +138,10 @@ pub trait RpcTransport: Send + Sync + 'static {
 }
 ```
 
-Il s'enregistre par `app.rpc().extend(nom, fabrique)`, depuis le fournisseur de sa bibliothèque, et
-les appels l'utilisent avec `RPC_DRIVER=nom`.
+Il se déclare par `laravel_microservice::rpc_transport!`, dans sa bibliothèque, et les appels
+l'utilisent avec `RPC_DRIVER=nom`. Le paquet ne lui donne que le nom du service appelé : trouver où le
+joindre est son affaire. Le pilote HTTP lit l'adresse que le service a déclarée par
+`RpcHttp::service("iam", …)` ; un pilote NATS en déduit un sujet.
 
 Il doit aussi fournir le côté appelé : il reconstruit le même `Call`, en-têtes compris, et le passe à
 `laravel_microservice::rpc::answer(call)`, qui vérifie le message, exécute la fonction `#[answers]` et
@@ -216,10 +216,8 @@ pub use rpc::{NatsRpc, listen};
 pub use stream::NatsStream;
 
 use laravel::config::{Config, Env};
-use laravel::container::Registrar;
+use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
-// ajoute stream() et rpc() au Registrar de Laravel Rust
-use laravel_microservice::RegistrarExt;
 
 pub struct NatsServiceProvider;
 
@@ -231,21 +229,26 @@ impl ServiceProvider for NatsServiceProvider {
     fn register(&self, app: &mut Registrar) {
         // la commande nats:listen
         app.discover(env!("CARGO_CRATE_NAME"));
-
-        // EVENT_STREAM_TRANSPORT_DRIVER=nats le choisit pour les événements
-        app.stream().extend("nats", |app| async move {
-            let nats = app.config().section::<Nats>();
-
-            NatsStream::connect(&nats.stream_url, &nats.stream, &nats.subject).await
-        });
-
-        // RPC_DRIVER=nats le choisit pour les appels
-        app.rpc().extend("nats", |app| async move {
-            let nats = app.config().section::<Nats>();
-
-            NatsRpc::connect(&nats.rpc_url).await
-        });
     }
+}
+
+// EVENT_STREAM_TRANSPORT_DRIVER=nats le choisit pour les événements, chez un service qui a enregistré
+// ce fournisseur : c'est lui qui pose la section Nats
+laravel_microservice::stream_transport! {
+    name: "nats",
+    enabled: |config: &Config| config.get::<Nats>().is_some(),
+    make: |app: Container| async move {
+        let nats = app.config().section::<Nats>();
+
+        NatsStream::connect(&nats.stream_url, &nats.stream, &nats.subject).await
+    },
+}
+
+// RPC_DRIVER=nats le choisit pour les appels
+laravel_microservice::rpc_transport! {
+    name: "nats",
+    enabled: |config: &Config| config.get::<Nats>().is_some(),
+    make: |app: Container| async move { NatsRpc::connect(&app.config().section::<Nats>().rpc_url).await },
 }
 ```
 
@@ -521,125 +524,32 @@ service, par ses identifiants, et qui limite qui peut écrire sur `iam.rpc.>`.
 
 ## Où le paquet range les pilotes
 
-Laravel Rust range ses propres pilotes (mails, cache, sessions) dans des places de son `Registrar`
-qu'une bibliothèque ne peut pas ajouter. Le paquet tient donc sa propre liste, un nom par pilote,
-dans laquelle `extend` range la fabrique et que le paquet relit au premier envoi. Pour les
-événements :
+Laravel Rust range ses propres pilotes (mails, cache, sessions) dans des places du `Registrar` de
+chaque application, qu'une bibliothèque ne peut pas ajouter. Le paquet fait comme Laravel Rust pour
+les canaux de notification d'un paquet (`#[notification::channel(name = "discord")]`) : chaque
+pilote est inscrit dans un catalogue fixé quand le programme est construit, et une application n'a
+un pilote que si elle a enregistré le fournisseur de sa bibliothèque. Rien ne change pendant que le
+programme tourne, et deux applications du même processus, comme deux tests, ne voient pas les pilotes
+l'une de l'autre.
 
 ```
-fournisseur NATS : app.stream().extend("nats", fabrique)  ─► liste : « nats » ─► fabrique
-.env             : EVENT_STREAM_TRANSPORT_DRIVER=nats
-premier événement : le paquet cherche « nats » dans la liste, appelle la fabrique, garde le transport
+bibliothèque NATS : stream_transport! { name: "nats", enabled: …, make: … }  ─► catalogue : « nats »
+fournisseur NATS  : enregistré par notifications ─► la section Nats existe chez notifications
+.env              : EVENT_STREAM_TRANSPORT_DRIVER=nats
+démarrage         : « nats » est au catalogue, et `enabled` le dit présent chez notifications
+premier événement : le paquet appelle `make`, garde le transport
 ```
 
-```rust
-// laravel-microservice/src/stream/drivers.rs
-use std::collections::HashMap;
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-
-use laravel::container::Container;
-
-use crate::stream::{Envelope, StreamTransport};
-
-type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
-// la même chose que StreamTransport, sous une forme qu'une liste peut ranger
-trait AnyStreamTransport: Send + Sync {
-    fn publish<'a>(&'a self, envelope: &'a Envelope) -> BoxFuture<'a, laravel::Result<()>>;
-}
-
-impl<T: StreamTransport> AnyStreamTransport for T {
-    fn publish<'a>(&'a self, envelope: &'a Envelope) -> BoxFuture<'a, laravel::Result<()>> {
-        Box::pin(StreamTransport::publish(self, envelope))
-    }
-}
-
-type Factory = Box<
-    dyn Fn(Container) -> BoxFuture<'static, laravel::Result<Arc<dyn AnyStreamTransport>>>
-        + Send
-        + Sync,
->;
-
-#[derive(Default)]
-pub struct StreamDrivers {
-    factories: HashMap<String, Factory>,
-}
-
-impl StreamDrivers {
-    pub fn extend<T, F, Fut>(&mut self, name: &str, factory: F) -> &mut Self
-    where
-        T: StreamTransport,
-        F: Fn(Container) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = laravel::Result<T>> + Send + 'static,
-    {
-        self.factories.insert(
-            name.to_owned(),
-            Box::new(move |app| {
-                let transport = factory(app);
-                Box::pin(async move {
-                    Ok(Arc::new(transport.await?) as Arc<dyn AnyStreamTransport>)
-                })
-            }),
-        );
-        self
-    }
-}
-
-// une seule liste pour tout le processus
-static STREAM_DRIVERS: OnceLock<Mutex<StreamDrivers>> = OnceLock::new();
-
-pub(crate) fn stream_drivers() -> MutexGuard<'static, StreamDrivers> {
-    STREAM_DRIVERS.get_or_init(Default::default).lock().unwrap()
-}
-
-// au premier événement : le transport que EVENT_STREAM_TRANSPORT_DRIVER nomme
-pub(crate) async fn resolve(
-    app: Container,
-    name: &str,
-) -> laravel::Result<Arc<dyn AnyStreamTransport>> {
-    let make = {
-        let drivers = stream_drivers();
-        let factory = drivers
-            .factories
-            .get(name)
-            .ok_or_else(|| laravel::Error::msg(format!("pilote d'événements inconnu : {name}")))?;
-        factory(app)
-    };
-
-    make.await
-}
-```
-
-```rust
-// laravel-microservice/src/registrar.rs
-use std::sync::MutexGuard;
-
-use laravel::container::Registrar;
-
-use crate::stream::drivers::{StreamDrivers, stream_drivers};
-
-// importé par un fournisseur, il ajoute app.stream() au Registrar de Laravel Rust
-pub trait RegistrarExt {
-    fn stream(&mut self) -> MutexGuard<'static, StreamDrivers>;
-}
-
-impl RegistrarExt for Registrar {
-    fn stream(&mut self) -> MutexGuard<'static, StreamDrivers> {
-        stream_drivers()
-    }
-}
-```
-
-`app.rpc()` et `app.archives()` suivent le même modèle, avec leurs listes `RpcDrivers` et
-`ArchiveStores`. Un nom sans pilote, comme `EVENT_STREAM_TRANSPORT_DRIVER=kafka`, empêche le service
-de démarrer : « EVENT_STREAM_TRANSPORT_DRIVER is `kafka`, which isn't a registered stream transport ».
+`enabled` reçoit la configuration de l'application et dit si elle a le pilote ; le plus simple est
+de regarder si la section de la bibliothèque est là. `make` reçoit le conteneur de l'application et
+rend le pilote. `rpc_transport!` et `stream_publisher!` suivent le même modèle. Un nom sans pilote,
+comme `EVENT_STREAM_TRANSPORT_DRIVER=kafka`, empêche le service de démarrer :
+« EVENT_STREAM_TRANSPORT_DRIVER is `kafka`, which isn't a registered stream transport ».
 
 ### Les publishers
 
-Un publisher décide comment un événement émis quitte le service. Il se branche de la même façon, par
-`app.stream().publisher(nom, fabrique)`, et `EVENT_STREAM_PUBLISHER_DRIVER=nom` le choisit :
+Un publisher décide comment un événement émis quitte le service. Il se déclare de la même façon, par
+`laravel_microservice::stream_publisher!`, et `EVENT_STREAM_PUBLISHER_DRIVER=nom` le choisit :
 
 ```rust
 pub trait Publisher: Send + Sync + 'static {

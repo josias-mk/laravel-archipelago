@@ -1,16 +1,13 @@
 use std::collections::BTreeMap;
-use std::future::{Future, IntoFuture};
-use std::pin::Pin;
+use std::future::IntoFuture;
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use laravel::time::ExactDuration;
 use uuid::Uuid;
 
-use crate::Microservice;
 use crate::rpc::calls::Calls;
 use crate::rpc::{Call, Message, RpcInterceptors};
-
-type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 type Ttl<A> = Box<dyn Fn(&A) -> ExactDuration + Send + Sync>;
 
@@ -91,7 +88,6 @@ impl<M: Message> IntoFuture for PendingCall<M> {
 async fn call<M: Message>(message: &M) -> laravel::Result<Option<M::Answer>> {
     let calls = laravel::resolve::<Calls>().await?;
     let mut call = Call {
-        host: String::new(),
         service: M::SERVICE.to_owned(),
         message: M::NAME.to_owned(),
         version: M::VERSION,
@@ -104,24 +100,8 @@ async fn call<M: Message>(message: &M) -> laravel::Result<Option<M::Answer>> {
     }
     let answer = match calls.fake() {
         Some(fake) => fake.answer(&call)?,
-        None => {
-            call.host = host(M::SERVICE)?;
-
-            calls.transport().await?.invoke(&call).await?
-        }
+        None => calls.transport().await?.invoke(&call).await?,
     };
 
     Ok(answer.map(serde_json::from_value).transpose()?)
-}
-
-fn host(service: &str) -> laravel::Result<String> {
-    laravel::config()
-        .section::<Microservice>()
-        .host(service)
-        .map(ToOwned::to_owned)
-        .ok_or_else(|| {
-            laravel::Error::msg(format!(
-                "{service} isn't a service this one calls: declare it with `Microservice::service`"
-            ))
-        })
 }

@@ -35,7 +35,6 @@ fn iam_refusing_every_replay() -> Application {
 
 fn call(message: &str, version: u32, payload: Value, id: &str) -> Call {
     Call {
-        host: String::new(),
         service: "iam".to_owned(),
         message: message.to_owned(),
         version,

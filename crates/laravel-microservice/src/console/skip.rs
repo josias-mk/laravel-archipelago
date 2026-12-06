@@ -32,21 +32,11 @@ pub async fn stream_skip(
     Ok(())
 }
 
+// a date; anything else is an entry of the driver's own, which the driver reads or refuses
 pub(crate) fn position(value: &str) -> laravel::Result<Position> {
-    let entry = value.split_once('-').is_some_and(|(ms, seq)| {
-        !ms.is_empty()
-            && ms.bytes().all(|b| b.is_ascii_digit())
-            && seq.bytes().all(|b| b.is_ascii_digit())
-            && !seq.is_empty()
-    });
-    if entry {
+    let Ok(date) = value.replacen(' ', "T", 1).parse::<civil::DateTime>() else {
         return Ok(Position::Entry(value.to_owned()));
-    }
-    let date: civil::DateTime = value.replacen(' ', "T", 1).parse().map_err(|error| {
-        laravel::Error::msg(format!(
-            "`{value}` is neither a date nor an entry of the stream: {error}"
-        ))
-    })?;
+    };
     let zoned = laravel::now().time_zone().to_zoned_datetime(date)?;
 
     Ok(Position::At(zoned.timestamp()))

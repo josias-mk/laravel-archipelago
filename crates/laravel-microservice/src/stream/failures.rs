@@ -1,12 +1,14 @@
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use laravel::redis;
 use uuid::Uuid;
 
 use crate::Microservice;
+use crate::__private::redis_milliseconds as millis;
 use crate::stream::Envelope;
+use crate::sync::lock;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Failure {
@@ -66,10 +68,6 @@ return 0";
 
 // renewed every third of it while `stream:retry` runs; a crashed command frees the service after this
 const RETRY_LEASE: Duration = Duration::from_secs(60);
-
-fn millis(duration: Duration) -> u64 {
-    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
-}
 
 impl Failures {
     pub(crate) fn new(microservice: &Microservice) -> laravel::Result<Self> {
@@ -361,8 +359,4 @@ fn failure(mut fields: HashMap<String, String>) -> laravel::Result<Option<Failur
         failure_count: take("failure_count").parse().unwrap_or(0),
         envelope: serde_json::from_str(&envelope)?,
     }))
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

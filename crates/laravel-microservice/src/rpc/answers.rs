@@ -1,14 +1,13 @@
+use std::collections::HashMap;
 use std::future::Future;
-use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
+use futures_util::future::BoxFuture;
 use serde_json::Value;
 
 use crate::Microservice;
 use crate::rpc::interceptors::AnyRpcInterceptor;
 use crate::rpc::{Call, Message, Next, RpcInterceptors};
-
-type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 // A function marked #[answers], found when the service receives a call...
 #[doc(hidden)]
@@ -23,12 +22,33 @@ pub struct __Answer {
 
 inventory::collect!(__Answer);
 
+struct Answering {
+    handle: fn(Value) -> BoxFuture<'static, laravel::Result<Option<Value>>>,
+    interceptors: Vec<Arc<dyn AnyRpcInterceptor>>,
+}
+
+// every answer of the program, by service, message and version, with its own interceptors built once
+fn answering<'a>(service: &'a str, message: &'a str, version: u32) -> Option<&'a Answering> {
+    static INDEX: LazyLock<HashMap<(&'static str, &'static str, u32), Answering>> = LazyLock::new(|| {
+        inventory::iter::<__Answer>()
+            .map(|answer| {
+                let answering = Answering {
+                    handle: answer.handle,
+                    interceptors: (answer.interceptors)(),
+                };
+
+                ((answer.service, answer.message, answer.version), answering)
+            })
+            .collect()
+    });
+
+    INDEX.get(&(service, message, version))
+}
+
 pub async fn answer(call: Call) -> laravel::Result<Option<Value>> {
     let config = laravel::config();
     let service = &config.section::<Microservice>().name;
-    let Some(registration) = inventory::iter::<__Answer>().find(|registration| {
-        registration.service == service && registration.message == call.message && registration.version == call.version
-    }) else {
+    let Some(answering) = answering(service, &call.message, call.version) else {
         return Err(laravel::abort_with(
             400,
             format!("{service} doesn't answer {} version {}", call.message, call.version),
@@ -36,9 +56,9 @@ pub async fn answer(call: Call) -> laravel::Result<Option<Value>> {
     };
 
     let mut interceptors = laravel::resolve::<RpcInterceptors>().await?.list().to_vec();
-    interceptors.extend((registration.interceptors)());
+    interceptors.extend(answering.interceptors.iter().cloned());
 
-    let handle = registration.handle;
+    let handle = answering.handle;
     let answer = || -> BoxFuture<'_, laravel::Result<Option<Value>>> { handle(call.payload.clone()) };
 
     Next::new(&call, &interceptors, &answer).run().await

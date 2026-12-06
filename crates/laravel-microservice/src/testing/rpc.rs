@@ -1,11 +1,12 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use laravel::container::Inject;
 use serde_json::Value;
 
 use crate::rpc::calls::Calls;
 use crate::rpc::{Call, Message, Unavailable};
+use crate::sync::lock;
 
 type Respond = Arc<dyn Fn(&Call) -> laravel::Result<Option<Value>> + Send + Sync>;
 
@@ -242,8 +243,4 @@ fn key<M: Message>() -> (String, String, u32) {
 
 fn key_of<M: Message>() -> (&'static str, &'static str, u32) {
     (M::SERVICE, M::NAME, M::VERSION)
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

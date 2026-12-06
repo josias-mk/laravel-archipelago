@@ -1,7 +1,7 @@
 use laravel::config::{Config, Env};
-use laravel::container::Registrar;
+use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
-use laravel_microservice::{Microservice, RegistrarExt};
+use laravel_microservice::Microservice;
 
 use crate::config::RpcHttp;
 use crate::receive::receive;
@@ -15,13 +15,6 @@ impl ServiceProvider for RpcHttpServiceProvider {
     }
 
     fn register(&self, app: &mut Registrar) {
-        app.rpc().extend("http", |app| {
-            let config = app.config().section::<RpcHttp>().clone();
-            let transport = HttpTransport::new(config, app.config().section::<Microservice>());
-
-            async move { Ok(transport) }
-        });
-
         let service = &app.config().section::<Microservice>().name;
         let path = app
             .config()
@@ -31,4 +24,16 @@ impl ServiceProvider for RpcHttpServiceProvider {
             route.post(&path, receive);
         });
     }
+}
+
+// a service has `http` once it registered this provider, which sets the RpcHttp section
+laravel_microservice::rpc_transport! {
+    name: "http",
+    enabled: |config: &Config| config.get::<RpcHttp>().is_some(),
+    make: |app: Container| async move {
+        Ok(HttpTransport::new(
+            app.config().section::<RpcHttp>().clone(),
+            app.config().section::<Microservice>(),
+        ))
+    },
 }

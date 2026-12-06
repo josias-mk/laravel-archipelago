@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 
+use laravel::config::{Config, Env};
 use laravel::console::Signal;
 use laravel::container::Inject;
 use laravel::db;
@@ -8,7 +9,7 @@ use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
 use laravel_microservice::stream::{Consumer, Envelope, Event, Published, StreamTransport, stream_handler};
 use laravel_microservice::testing::streams;
-use laravel_microservice::{MicroserviceServiceProvider, RegistrarExt};
+use laravel_microservice::{Microservice, MicroserviceServiceProvider};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -92,8 +93,10 @@ fn service(name: &str) -> ApplicationBuilder {
         .with_providers(|providers| {
             providers.add(MicroserviceServiceProvider);
         })
+        .with_config(|config: &mut Config, _env: &Env| {
+            config.section_mut::<Microservice>().discover(env!("CARGO_CRATE_NAME"));
+        })
         .with_services(|app| {
-            app.stream().discover(env!("CARGO_CRATE_NAME"));
             app.instance(Signups::default());
             app.instance(Counted::default());
         })
@@ -126,7 +129,7 @@ fn registered(version: u32, payload: Value, recipients: &[&str]) -> Envelope {
         name: "iam.user.registered".to_owned(),
         payload,
         headers: BTreeMap::new(),
-        emitted_at: "2026-12-02T09:14:03.512000Z".to_owned(),
+        emitted_at: "2026-12-02T09:14:03.512Z".parse().expect("a date"),
         recipients: recipients.iter().map(|&recipient| recipient.to_owned()).collect(),
         stream: "default".to_owned(),
         version,
@@ -199,13 +202,12 @@ async fn the_envelope_follows_the_documented_format(_app: Application) -> larave
     assert_eq!(ada.payload, json!({ "user_id": 42 }));
     assert!(ada.recipients.is_empty());
     assert_eq!(Uuid::parse_str(&ada.id)?.get_version_num(), 7);
-    assert_eq!(
-        ada.emitted_at.len(),
-        "2026-12-02T09:14:03.512000Z".len(),
-        "{}",
-        ada.emitted_at
-    );
-    assert!(ada.emitted_at.ends_with('Z'), "{}", ada.emitted_at);
+    // the other languages read the date in UTC, with six digits of the second
+    let json = serde_json::to_value(ada)?;
+    let emitted_at = json["emitted_at"].as_str().unwrap_or_default();
+    assert_eq!(emitted_at.len(), "2026-12-02T09:14:03.512000Z".len(), "{emitted_at}");
+    assert!(emitted_at.ends_with('Z'), "{emitted_at}");
+    assert_eq!(&serde_json::from_value::<Envelope>(json)?, ada);
     assert_eq!(envelopes[1].recipients, ["analytics"]);
 
     Ok(())
@@ -330,15 +332,18 @@ impl StreamTransport for Plain {
     }
 }
 
+laravel_microservice::stream_transport! {
+    name: "plain",
+    enabled: |_config: &Config| true,
+    make: |_app: laravel::container::Container| async { Ok(Plain) },
+}
+
 fn analytics_alone_on_plain() -> Application {
     service("analytics")
         .with_envs([
             ("EVENT_STREAM_TRANSPORT_DRIVER", "plain"),
             ("EVENT_STREAM_CONSUMER_SINGLE", "true"),
         ])
-        .with_services(|app| {
-            app.stream().extend("plain", |_| async { Ok(Plain) });
-        })
         .create()
 }
 

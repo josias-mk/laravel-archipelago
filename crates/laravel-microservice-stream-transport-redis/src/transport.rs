@@ -9,7 +9,9 @@ use laravel::redis::client::streams::{
     StreamPendingId, StreamRangeReply, StreamReadReply,
 };
 use laravel::redis::{self, Connection};
+use laravel_microservice::__private::redis_milliseconds as millis;
 use laravel_microservice::stream::{Consumer, Envelope, Position, Published, StreamStatus, StreamTransport};
+use laravel_microservice::wait::error_wait;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -19,8 +21,6 @@ const BATCH: usize = 500;
 // the wait for new entries never outlasts EVENT_STREAM_CONSUMER_WAIT_TIME by more than this, as Laravel Rust
 // bounds its BLPOP
 const BLOCK_SLACK: Duration = Duration::from_secs(5);
-// Redis unreachable: 1 s, doubled at each error, up to a minute, as `queue:work` waits
-const LONGEST_ERROR_WAIT: Duration = Duration::from_secs(60);
 // a reader idle that long with nothing pending is gone, as Watermill's ConsumerTimeout
 const GONE_READER: Duration = Duration::from_secs(600);
 
@@ -503,13 +503,13 @@ impl StreamTransport for RedisStreamTransport {
                 }
                 // another process of the service leads: try again within a third of the takeover time
                 Ok(None) => {
-                    pause(consumer, third(takeover_time)).await;
+                    consumer.pause(third(takeover_time)).await;
                     continue;
                 }
                 Err(error) => {
                     laravel::report(error);
                     errors += 1;
-                    pause(consumer, error_wait(errors)).await;
+                    consumer.pause(error_wait(errors)).await;
                     continue;
                 }
             };
@@ -519,12 +519,12 @@ impl StreamTransport for RedisStreamTransport {
                 Err(Failed::Handler(error)) => {
                     laravel::report(error);
                     failures += 1;
-                    pause(consumer, consumer.wait_after(failures)).await;
+                    consumer.pause(consumer.wait_after(failures)).await;
                 }
                 Err(Failed::Redis(error)) => {
                     laravel::report(error);
                     errors += 1;
-                    pause(consumer, error_wait(errors)).await;
+                    consumer.pause(error_wait(errors)).await;
                 }
             }
         }
@@ -563,7 +563,12 @@ impl StreamTransport for RedisStreamTransport {
     async fn skip_until(&self, consumer: &str, until: Position) -> laravel::Result<u64> {
         let redis = self.redis()?;
         let end = match until {
-            Position::Entry(id) => id,
+            Position::Entry(id) if is_entry(&id) => id,
+            Position::Entry(other) => {
+                return Err(laravel::Error::msg(format!(
+                    "`{other}` is neither a date nor an entry of the stream, such as 1733130000000-0"
+                )));
+            }
             Position::At(at) => {
                 let now = laravel::now().timestamp().as_millisecond();
                 format!("{}-{}", at.as_millisecond().min(now), u64::MAX)
@@ -645,21 +650,11 @@ fn third(takeover_time: Duration) -> Duration {
     (takeover_time / 3).max(Duration::from_millis(100))
 }
 
-fn error_wait(errors: u32) -> Duration {
-    Duration::from_secs(2u64.saturating_pow(errors.saturating_sub(1))).min(LONGEST_ERROR_WAIT)
-}
-
-async fn pause(consumer: &Consumer, wait: Duration) {
-    let step = Duration::from_millis(50);
-    let mut waited = Duration::ZERO;
-    while waited < wait && !consumer.stopping() {
-        tokio::time::sleep(step).await;
-        waited += step;
-    }
-}
-
-fn millis(duration: Duration) -> u64 {
-    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+// an entry ID as Redis writes it: milliseconds, a dash, then a sequence number
+fn is_entry(id: &str) -> bool {
+    id.split_once('-').is_some_and(|(ms, seq)| {
+        !ms.is_empty() && !seq.is_empty() && ms.bytes().all(|b| b.is_ascii_digit()) && seq.bytes().all(|b| b.is_ascii_digit())
+    })
 }
 
 fn entry(id: &str) -> (u64, u64) {

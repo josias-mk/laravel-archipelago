@@ -1,11 +1,9 @@
 use std::future::Future;
-use std::pin::Pin;
-use std::time::Duration;
+
+use futures_util::future::BoxFuture;
 
 use crate::stream::streams::Streams;
 use crate::stream::{Envelope, Published};
-
-type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 // how an emitted event leaves the service: EVENT_STREAM_PUBLISHER_DRIVER
 pub trait Publisher: Send + Sync + 'static {
@@ -16,18 +14,6 @@ pub trait Publisher: Send + Sync + 'static {
     fn waiting(&self) -> impl Future<Output = laravel::Result<Option<u64>>> + Send {
         async { Ok(None) }
     }
-}
-
-// the wait after `failures` failures in a row, from a list of waits whose last one repeats
-#[doc(hidden)]
-pub fn wait_after(backoff: &[Duration], failures: u32) -> Duration {
-    let index = usize::try_from(failures.saturating_sub(1)).unwrap_or(usize::MAX);
-
-    backoff
-        .get(index)
-        .or_else(|| backoff.last())
-        .copied()
-        .unwrap_or_default()
 }
 
 // one stream's events through the service's transport, or to the active fake, in order
@@ -47,7 +33,9 @@ impl Publisher for Direct {
     }
 }
 
-pub(crate) trait AnyPublisher: Send + Sync {
+// Publisher in a form a catalogue can hold
+#[doc(hidden)]
+pub trait AnyPublisher: Send + Sync {
     fn emit(&self, envelope: Envelope) -> BoxFuture<'_, laravel::Result<()>>;
 
     fn waiting(&self) -> BoxFuture<'_, laravel::Result<Option<u64>>>;

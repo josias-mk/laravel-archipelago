@@ -16,12 +16,13 @@ use serde_json::Value;
 pub use laravel_microservice_macros::{Message, answers};
 
 pub use self::answers::answer;
-pub use self::drivers::RpcDrivers;
 pub use self::interceptors::{Next, RejectReplays, RpcInterceptor, RpcInterceptors};
 pub use self::pending::PendingCall;
 
 #[doc(hidden)]
 pub use self::answers::{__Answer, __answer};
+#[doc(hidden)]
+pub use self::drivers::{AnyRpcTransport, __RpcTransport, __rpc_transport};
 #[doc(hidden)]
 pub use self::interceptors::__interceptor;
 
@@ -33,9 +34,9 @@ pub trait Message: Serialize + DeserializeOwned + Validate + Send + Sync + 'stat
     const VERSION: u32;
 }
 
+// a call as the package sees it on both sides; where the called service is reached is the driver's business
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Call {
-    pub host: String,
     pub service: String,
     pub message: String,
     pub version: u32,

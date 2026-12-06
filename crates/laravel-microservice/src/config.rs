@@ -1,8 +1,12 @@
-use std::collections::BTreeMap;
-use std::time::Duration;
+use std::collections::BTreeSet;
+use std::convert::Infallible;
+use std::str::FromStr;
 
 use laravel::config::Section;
 use laravel::time::ExactDuration;
+
+use crate::stream::OnHandleFailure;
+use crate::wait::Backoff;
 
 #[derive(Debug, Clone, Section)]
 pub struct Microservice {
@@ -11,7 +15,7 @@ pub struct Microservice {
     #[env("RPC_DRIVER", default = "http")]
     pub rpc_driver: String,
     #[env("RPC_CACHE_CONNECTION", default = "shared")]
-    pub rpc_cache_connection: String,
+    pub rpc_cache_connection: AnswerStore,
     #[env("RPC_CACHE_PREFIX")]
     pub rpc_cache_prefix: String,
     #[env("RPC_TIMEOUT", seconds, default = 2)]
@@ -30,10 +34,10 @@ pub struct Microservice {
     pub consumer_takeover_time: ExactDuration,
     #[env("EVENT_STREAM_CONSUMER_SINGLE", default = false)]
     pub consumer_single: bool,
-    #[env("EVENT_STREAM_CONSUMER_ON_FAILURE", default = "block")]
-    pub consumer_on_failure: String,
-    #[env("EVENT_STREAM_CONSUMER_BACKOFF_TIMES", default = "2,4,8,16,32,60")]
-    pub consumer_backoff_times: String,
+    #[env("EVENT_STREAM_CONSUMER_ON_FAILURE", default = OnHandleFailure::Block)]
+    pub consumer_on_failure: OnHandleFailure,
+    #[env("EVENT_STREAM_CONSUMER_BACKOFF_TIMES", default = Backoff::default())]
+    pub consumer_backoff_times: Backoff,
     #[env("EVENT_STREAM_CONSUMER_HANDLE_ONCE", default = false)]
     pub consumer_handle_once: bool,
     // `polling`, the default, comes with laravel-microservice-stream-publisher-polling: forgotten, the service
@@ -46,42 +50,46 @@ pub struct Microservice {
     pub failed_connection: String,
     #[env("EVENT_STREAM_ARCHIVE_DRIVER", default = "file")]
     pub archive_driver: String,
-    services: BTreeMap<String, String>,
+    handler_crates: BTreeSet<String>,
 }
 
 impl Microservice {
-    pub fn service(&mut self, name: impl Into<String>, host: impl Into<String>) -> &mut Self {
-        self.services.insert(name.into(), host.into());
+    // a library whose #[stream_handler] functions this service runs, besides those of its own `app` crate
+    pub fn discover(&mut self, crate_name: impl Into<String>) -> &mut Self {
+        self.handler_crates.insert(crate_name.into());
 
         self
     }
 
-    pub fn host(&self, service: &str) -> Option<&str> {
-        self.services.get(service).map(String::as_str)
-    }
-
-    pub(crate) fn calls_others(&self) -> bool {
-        !self.services.is_empty()
-    }
-
-    // seconds between two tries of an event that keeps failing with `block`; the last one repeats
-    pub(crate) fn consumer_backoff_times(&self) -> laravel::Result<Vec<Duration>> {
-        backoff_times("EVENT_STREAM_CONSUMER_BACKOFF_TIMES", &self.consumer_backoff_times)
+    pub(crate) fn runs_handlers_of(&self, crate_name: &str) -> bool {
+        crate_name == "app" || self.handler_crates.contains(crate_name)
     }
 }
 
-// a list of waits in seconds, such as `2,4,8,16,32,60`, for any part of the package that waits between two tries
-#[doc(hidden)]
-pub fn backoff_times(variable: &str, value: &str) -> laravel::Result<Vec<Duration>> {
-    let waits = value
-        .split(',')
-        .map(|wait| wait.trim().parse::<u64>().map(Duration::from_secs))
-        .collect::<Result<Vec<_>, _>>();
+// where remembered answers live: `memory` keeps them in the application, as CACHE_STORE=memory does in tests;
+// any other value names the Redis connection every service sees
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnswerStore {
+    Memory,
+    Redis(String),
+}
 
-    match waits {
-        Ok(waits) if !waits.is_empty() => Ok(waits),
-        _ => Err(laravel::Error::msg(format!(
-            "{variable} is `{value}`; it takes seconds separated by commas, such as `2,4,8,16,32,60`"
-        ))),
+impl FromStr for AnswerStore {
+    type Err = Infallible;
+
+    fn from_str(value: &str) -> Result<Self, Infallible> {
+        Ok(match value {
+            "memory" => Self::Memory,
+            connection => Self::Redis(connection.to_owned()),
+        })
+    }
+}
+
+impl From<&str> for AnswerStore {
+    fn from(value: &str) -> Self {
+        match value.parse() {
+            Ok(store) => store,
+            Err(never) => match never {},
+        }
     }
 }

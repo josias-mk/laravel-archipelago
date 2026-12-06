@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use laravel::prelude::*;
+use laravel::time::Timestamp;
 use laravel_microservice::Microservice;
 use laravel_microservice::rpc::{self, Call};
 use serde::Deserialize;
@@ -36,7 +37,6 @@ pub async fn receive(Params(address): Params<Address>, request: Request) -> lara
     let mut payload: Value =
         serde_json::from_str(&body).map_err(|error| laravel::abort_with(400, error.to_string()))?;
     let call = Call {
-        host: String::new(),
         service: config.section::<Microservice>().name.clone(),
         message: address.message,
         version: address.version,
@@ -51,11 +51,15 @@ pub async fn receive(Params(address): Params<Address>, request: Request) -> lara
     })
 }
 
+// signed less than RPC_HTTP_SIGNATURE_TTL ago, or that far ahead, for clocks a little apart
 fn is_recent(timestamp: &str, ttl: Duration) -> bool {
-    let Ok(timestamp) = timestamp.parse::<i64>() else {
+    let Some(signed_at) = timestamp
+        .parse::<i64>()
+        .ok()
+        .and_then(|seconds| Timestamp::from_second(seconds).ok())
+    else {
         return false;
     };
-    let age = laravel::now().timestamp().as_second().abs_diff(timestamp);
 
-    age <= ttl.as_secs()
+    laravel::now().timestamp().duration_since(signed_at).unsigned_abs() <= ttl
 }

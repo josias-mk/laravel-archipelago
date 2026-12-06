@@ -223,7 +223,8 @@ pub mod handlers;
 La fonction est reliée à l'événement par le type de son argument. Elle peut aussi demander des
 services avec `Inject<T>`, comme un `#[listener]`. Comme eux, les fonctions de la bibliothèque `app`
 du service sont trouvées toutes seules ; une autre bibliothèque ajoute les siennes avec
-`app.stream().discover(env!("CARGO_CRATE_NAME"))` dans son fournisseur.
+`config.section_mut::<Microservice>().discover(env!("CARGO_CRATE_NAME"))` dans la fonction `config`
+de son fournisseur.
 
 Le contrôleur lit ce qu'`analytics` a noté, pour un utilisateur qui en a la
 [permission](/fr/talk/calls#analytics-verifie-l-identite-et-la-permission) :

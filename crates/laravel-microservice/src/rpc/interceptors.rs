@@ -1,14 +1,12 @@
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
+use futures_util::future::BoxFuture;
 use laravel::cache;
 use laravel::time::ToSpan;
 use serde_json::Value;
 
 use crate::rpc::Call;
-
-type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 pub trait RpcInterceptor: Send + Sync + 'static {
     fn outgoing(&self, call: &mut Call) {

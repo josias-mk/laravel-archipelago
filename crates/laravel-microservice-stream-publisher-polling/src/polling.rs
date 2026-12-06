@@ -1,10 +1,12 @@
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use laravel::console::Shutdown;
 use laravel::db::{self, col, values};
 use laravel::redis;
 use laravel::time::Timestamp;
-use laravel_microservice::stream::{Envelope, Published, Publisher, send, wait_after};
+use laravel_microservice::__private::redis_milliseconds;
+use laravel_microservice::stream::{Envelope, Published, Publisher, send};
+use laravel_microservice::wait::{Backoff, error_wait, pause};
 use uuid::Uuid;
 
 use crate::config::{PollingPublisher, Relays};
@@ -21,9 +23,6 @@ if redis.call('GET', KEYS[1]) == ARGV[1] then
     return redis.call('DEL', KEYS[1])
 end
 return 0";
-
-// the database unreachable: 1 s, doubled at each error, up to a minute, as `queue:work` waits
-const LONGEST_ERROR_WAIT: Duration = Duration::from_secs(60);
 
 #[derive(db::FromRow)]
 struct Waiting {
@@ -47,20 +46,20 @@ pub(crate) struct Polling {
     // this stream:publish, the relay of the outbox pattern, drawn at its start
     relay_id: String,
     sleep_time: Duration,
-    backoff_times: Vec<Duration>,
+    backoff_times: Backoff,
     timeout: Duration,
     relays: Relays,
 }
 
 impl Polling {
-    pub(crate) fn new(service: &str, config: &PollingPublisher) -> laravel::Result<Self> {
-        Ok(Self {
+    pub(crate) fn new(service: &str, config: &PollingPublisher) -> Self {
+        Self {
             relay_id: format!("{service}:{}", Uuid::new_v4()),
             sleep_time: Duration::from(config.sleep_time),
-            backoff_times: config.backoff_times()?,
+            backoff_times: config.backoff_times.clone(),
             timeout: Duration::from(config.timeout),
-            relays: config.relays(service)?,
-        })
+            relays: config.relays(service),
+        }
     }
 
     pub(crate) fn relays(&self) -> &Relays {
@@ -68,7 +67,7 @@ impl Polling {
     }
 
     // a stop lets the current pass finish, as `queue:work` finishes its running jobs
-    pub(crate) async fn run(&self, stopping: &AtomicBool) -> laravel::Result<()> {
+    pub(crate) async fn run(&self, shutdown: &Shutdown) -> laravel::Result<()> {
         let (mut failures, mut errors) = (0, 0);
 
         loop {
@@ -79,7 +78,7 @@ impl Polling {
                         laravel::report(error);
                         failures += 1;
                         // EVENT_STREAM_PUBLISHER_POLLING_BACKOFF_TIMES: the stream waits before its failed event goes again
-                        wait_after(&self.backoff_times, failures)
+                        self.backoff_times.wait_after(failures)
                     } else {
                         failures = 0;
                         if pass.sent == 0 {
@@ -93,11 +92,11 @@ impl Polling {
                 Err(error) => {
                     laravel::report(error);
                     errors += 1;
-                    Duration::from_secs(2u64.saturating_pow(errors - 1)).min(LONGEST_ERROR_WAIT)
+                    error_wait(errors)
                 }
             };
-            pause(stopping, wait).await;
-            if stopping.load(Ordering::SeqCst) {
+            pause(shutdown, wait).await;
+            if shutdown.is_requested() {
                 return Ok(());
             }
         }
@@ -156,7 +155,7 @@ impl Polling {
                     .arg(self.relay_id.as_str())
                     .arg("NX")
                     .arg("PX")
-                    .arg(u64::try_from(hold.as_millis()).unwrap_or(u64::MAX))
+                    .arg(redis_milliseconds(hold))
                     .await?;
 
                 Ok(taken.is_some())
@@ -275,7 +274,7 @@ impl Publisher for Polling {
                 event_name: envelope.name.as_str(),
                 stream_name: envelope.stream.as_str(),
                 envelope: serde_json::to_string(&envelope)?,
-                emitted_at: laravel::now().timestamp(),
+                emitted_at: envelope.emitted_at,
                 failure_count: 0,
             })
             .await?;
@@ -287,14 +286,5 @@ impl Publisher for Polling {
         let waiting = db::table(OUTBOX).filter(col("published_at").is_null()).count().await?;
 
         Ok(Some(waiting))
-    }
-}
-
-async fn pause(stopping: &AtomicBool, wait: Duration) {
-    let step = Duration::from_millis(50);
-    let mut waited = Duration::ZERO;
-    while waited < wait && !stopping.load(Ordering::SeqCst) {
-        tokio::time::sleep(step).await;
-        waited += step;
     }
 }

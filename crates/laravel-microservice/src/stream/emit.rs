@@ -25,7 +25,7 @@ pub(crate) fn envelope<E: Event>(event: &E, recipients: Vec<String>) -> laravel:
         name: E::NAME.to_owned(),
         payload: serde_json::to_value(event)?,
         headers: BTreeMap::new(),
-        emitted_at: laravel::now().strftime("%Y-%m-%dT%H:%M:%S%.6fZ").to_string(),
+        emitted_at: laravel::now().timestamp(),
         recipients,
         stream: E::STREAM.to_owned(),
         version: E::VERSION,

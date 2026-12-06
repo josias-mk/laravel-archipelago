@@ -6,9 +6,9 @@ use crate::Microservice;
 use crate::rpc::RpcInterceptors;
 use crate::rpc::calls::Calls;
 use crate::rpc::drivers::rpc_drivers;
-use crate::stream::drivers::stream_drivers;
+use crate::stream::OnHandleFailure;
+use crate::stream::drivers::{has_publisher, has_transport};
 use crate::stream::failures::Failures;
-use crate::stream::handlers::OnHandleFailure;
 use crate::stream::streams::Streams;
 
 pub struct MicroserviceServiceProvider;
@@ -25,43 +25,35 @@ impl ServiceProvider for MicroserviceServiceProvider {
         app.singleton(async |app| Ok(Streams::new(app)));
     }
 
-    // a service that calls others refuses to start without its driver, as Laravel Rust does for a cache store...
+    // a driver chosen but not registered stops the service at its start, as Laravel Rust does for a cache store
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
-        let microservice = app.config().section::<Microservice>();
-        if microservice.calls_others() && !rpc_drivers().has(&microservice.rpc_driver) {
+        let config = app.config();
+        let microservice = config.section::<Microservice>();
+        let rpc = rpc_drivers(config);
+        if !rpc.is_empty() && !rpc.contains(&microservice.rpc_driver.as_str()) {
             return Err(laravel::Error::msg(format!(
-                "RPC_DRIVER is `{}`, which isn't a registered rpc driver",
-                microservice.rpc_driver
+                "RPC_DRIVER is `{}`, which isn't a registered rpc driver: {}",
+                microservice.rpc_driver,
+                rpc.join(", ")
             )));
         }
-        if !stream_drivers().has(&microservice.transport_driver) {
+        if !has_transport(config, &microservice.transport_driver) {
             return Err(laravel::Error::msg(format!(
                 "EVENT_STREAM_TRANSPORT_DRIVER is `{}`, which isn't a registered stream transport",
                 microservice.transport_driver
             )));
         }
-        if !stream_drivers().has_publisher(&microservice.publisher_driver) {
+        if !has_publisher(config, &microservice.publisher_driver) {
             return Err(laravel::Error::msg(format!(
                 "EVENT_STREAM_PUBLISHER_DRIVER is `{}`, which isn't a registered stream publisher",
                 microservice.publisher_driver
             )));
         }
-        let conduct = OnHandleFailure::parse(&microservice.consumer_on_failure).ok_or_else(|| {
-            laravel::Error::msg(format!(
-                "EVENT_STREAM_CONSUMER_ON_FAILURE is `{}`; it takes `block`, `skip` or `defer`",
-                microservice.consumer_on_failure
-            ))
-        })?;
-        microservice.consumer_backoff_times()?;
         Failures::new(microservice)?;
         // `defer` notes its failures there: a missing connection would only show at the first failure
-        if conduct == OnHandleFailure::Defer
+        if microservice.consumer_on_failure == OnHandleFailure::Defer
             && microservice.failed_driver == "redis"
-            && !app
-                .config()
-                .redis
-                .connections
-                .contains_key(&microservice.failed_connection)
+            && !config.redis.connections.contains_key(&microservice.failed_connection)
         {
             return Err(laravel::Error::msg(format!(
                 "EVENT_STREAM_CONSUMER_ON_FAILURE is `defer`, but EVENT_STREAM_FAILED_CONNECTION names `{}`, \
