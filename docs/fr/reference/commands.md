@@ -8,28 +8,31 @@ En développement, lancez-les avec `laravel <commande>` ; en production, avec le
 |---|---|
 | `stream:consume` | traite les événements reçus |
 | `stream:publish` | avec `polling` : envoie les événements de l'outbox, jusqu'à son arrêt |
-| `stream:list-publications` | avec `polling` : liste les événements que l'outbox n'a pas encore envoyés |
-| `stream:forget-publication <identifiant>` | avec `polling` : renonce à envoyer cet événement |
-| `stream:failed` | liste les consommations mises de côté |
-| `stream:retry <identifiants…\|all>` | relance ces échecs |
-| `stream:forget <identifiant>` | abandonne un échec sans le relancer |
-| `stream:flush` | efface les échecs notés |
-| `stream:status` | retard du service, échecs de consommation, envois pas encore partis |
-| `stream:replay` | relit d'anciens événements |
 | `stream:skip` | écarte un événement qui bloque |
-| `stream:prune-publications [--days=7]` | avec `polling` : retire de l'outbox les lignes envoyées depuis plus de 7 jours |
-| `stream:prune-consumptions` | retire les anciens traitements |
+| `stream:monitor` | retard du service, échecs, envois pas encore partis |
+| `stream:replay` | relit d'anciens événements |
 | `stream:trim` | retire du flux ce que tous ont lu |
 | `stream:export <fichier>` | copie le flux dans une archive |
 | `stream:import <fichier>` | remet une archive dans le flux |
+| `stream:list-failures` | liste les échecs mis de côté par `defer` |
+| `stream:retry-failures <identifiants…\|all>` | renvoie ces échecs à `stream:consume`, pour leur handler seulement |
+| `stream:forget-failure <identifiant>` | abandonne un échec sans le relancer |
+| `stream:flush-failures` | efface les échecs |
+| `stream:list-publications` | avec `polling` : liste les événements que l'outbox n'a pas encore envoyés |
+| `stream:forget-publication <identifiant>` | avec `polling` : renonce à envoyer cet événement |
+| `stream:prune-publications [--days=7]` | avec `polling` : retire de l'outbox les lignes envoyées depuis plus de 7 jours |
+| `stream:prune-consumptions [--days=7]` | avec `inbox` : retire les traitements faits depuis plus de 7 jours |
+
+Une commande qui agit sur le flux lui-même s'appelle `stream:{verbe}` ; une commande qui agit sur ce que
+le service garde du flux s'appelle `stream:{verbe}-{objet}`.
 
 | Option | Commandes |
 |---|---|
-| `--stream` | `consume`, `replay`, `skip`, `trim`, `export`, `import` |
+| `--stream` | `consume`, `skip`, `monitor`, `replay`, `trim`, `export`, `import`, et les quatre commandes des échecs : `default` quand elle manque |
 | `--days` | `prune-consumptions`, `prune-publications` (7 par défaut) |
-| `--event` | `retry` : seulement les échecs des événements de ce nom |
-| `--handler` | `retry`, `forget` : seulement les échecs de ce handler |
-| `--hours` | `flush` : seulement les échecs de plus de tant d'heures |
+| `--event` | `retry-failures` : seulement les échecs des événements de ce nom |
+| `--handler` | `retry-failures`, `forget-failure` : seulement les échecs de ce handler |
+| `--hours` | `flush-failures` : seulement les échecs de plus de tant d'heures |
 | `--since` | `replay`, `export`, `import` |
 | `--until` | `replay`, `skip`, `export`, `import` |
 | `--where` | `replay`, `export`, `import` |
@@ -40,11 +43,19 @@ En développement, lancez-les avec `laravel <commande>` ; en production, avec le
 Rust, ou un identifiant d'entrée du flux (`1733130000000-0`) : l'identifiant vise un événement précis.
 
 Les commandes marquées « avec `polling` » viennent de la bibliothèque
-`laravel-microservice-stream-publisher-polling`. Aucune ne relance un envoi : `stream:publish` réessaie
+`laravel-microservice-stream-publisher-polling`, celles marquées « avec `inbox` » de
+`laravel-microservice-stream-consumer-inbox`. Aucune ne relance un envoi : `stream:publish` réessaie
 lui-même un envoi raté, après les attentes de `EVENT_STREAM_PUBLISHER_POLLING_BACKOFF_TIMES`.
+
 L'identifiant d'un échec est celui de l'événement : un même événement peut avoir échoué dans plusieurs
-handlers, et `stream:retry <identifiant>` les relance tous.
-`stream:failed`, `stream:retry`, `stream:forget`, `stream:flush`, `stream:status` et `stream:replay` ne concernent que le service qui les lance.
+handlers, et `stream:retry-failures <identifiant>` les renvoie tous. La commande ne lance aucun handler :
+elle rend l'événement au transport, et le prochain `stream:consume` lance le handler qui a échoué, et lui
+seul. Un échec renvoyé quitte la liste ; s'il échoue de nouveau, il y revient avec un échec de plus. Deux
+`stream:retry-failures` lancées en même temps ne renvoient un échec qu'une fois.
+
+Les commandes des échecs, `stream:monitor` et `stream:replay` ne concernent que le service qui les lance.
+Elles passent par le consumer choisi par `EVENT_STREAM_CONSUMER_DRIVER` : avec `direct`, les échecs sont
+gardés par le transport ; avec `inbox`, dans la table du service.
 
 ## Copies
 

@@ -6,7 +6,7 @@ Les réglages du cœur sont ici. Chaque transport a les siens sur sa page :
 ## Variables
 
 Chaque nom dit à qui appartient le réglage : `RPC_` ou `EVENT_STREAM_`, puis la partie du paquet
-(`TRANSPORT`, `CONSUMER` pour la lecture, `PUBLISHER` pour l'envoi, `FAILED`, `ARCHIVE`), puis le
+(`TRANSPORT`, `CONSUMER` pour la réception, `PUBLISHER` pour l'envoi, `ARCHIVE`), puis le
 pilote quand le réglage n'existe que pour lui. Une durée finit par `_TIME` (sauf `TIMEOUT` et `TTL`),
 une liste de durées par `_TIMES`, un nombre par `_COUNT`.
 
@@ -24,27 +24,35 @@ une liste de durées par `_TIMES`, un nombre par `_COUNT`.
 | `EVENT_STREAM_CONSUMER_BATCH_COUNT` | 50 | événements lus à la fois |
 | `EVENT_STREAM_CONSUMER_TAKEOVER_TIME` | 60 s | délai avant qu'un autre processus reprenne ce qu'un processus arrêté tenait |
 | `EVENT_STREAM_CONSUMER_SINGLE` | `false` | un seul processus du service lit à la fois |
-| `EVENT_STREAM_CONSUMER_ON_FAILURE` | `block` | conduite quand un handler échoue : `block`, `skip` ou `defer` |
-| `EVENT_STREAM_CONSUMER_BACKOFF_TIMES` | `2,4,8,16,32,60` | `block` : secondes d'attente avant chaque nouvel essai ; la dernière se répète |
-| `EVENT_STREAM_CONSUMER_HANDLE_ONCE` | `false` | permettre la marque `handle_once` |
+| `EVENT_STREAM_CONSUMER_ON_FAILURE` | `block` | conduite quand un handler a épuisé ses essais : `block`, `skip` ou `defer` |
+| `EVENT_STREAM_CONSUMER_BACKOFF_TIMES` | `2,4,8,16,32,60` | secondes d'attente avant chaque nouvel essai ; la dernière se répète |
+| `EVENT_STREAM_CONSUMER_DRIVER` | `direct` | comment le service reçoit : `direct`, `inbox` |
 | `EVENT_STREAM_PUBLISHER_DRIVER` | `polling` | comment ils partent : `polling` (outbox), `direct` |
 | `EVENT_STREAM_PUBLISHER_POLLING_SLEEP_TIME` | 3 s | `polling` : pause de `stream:publish` quand l'outbox est vide |
 | `EVENT_STREAM_PUBLISHER_POLLING_BACKOFF_TIMES` | `2,4,8,16,32,60` | `polling` : secondes d'attente avant de renvoyer un événement qui n'est pas parti ; la dernière se répète |
 | `EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER` | `database` | `polling` : où les `stream:publish` d'un service notent lequel envoie chaque flux : `database` (la table `event_stream_publication_relays`) ou `redis` |
-| `EVENT_STREAM_PUBLISHER_POLLING_RELAY_REDIS_CONNECTION` | `shared` | avec `redis` : la connexion, commune aux instances du service ; une clé par service et par flux, `microservice:publication-relay:{service}:{flux}` |
+| `EVENT_STREAM_PUBLISHER_POLLING_RELAY_REDIS_CONNECTION` | `shared` | avec `redis` : la connexion, commune aux instances du service ; une clé par flux et par service, `stream:{stream}:{service}:relay` |
 | `EVENT_STREAM_PUBLISHER_POLLING_TIMEOUT` | 30 s | `polling` : attente maximale de la réponse du serveur pour un lot ; au-delà, le lot compte comme raté. Un flux reste tenu au plus le double |
-| `EVENT_STREAM_FAILED_DRIVER` | `redis` | où `defer` note les échecs : `redis`, `database` ; `memory` pour les tests |
-| `EVENT_STREAM_FAILED_CONNECTION` | `shared` | connexion Redis des échecs notés |
 | `EVENT_STREAM_ARCHIVE_DRIVER` | `file` | stockage des exports |
 
 - **`RPC_TIMEOUT`**, **`RPC_BREAKER_FAILURE_COUNT`** et **`RPC_BREAKER_OPEN_TIME`** valent pour tout
   pilote d'appels : [quand un appel échoue](/fr/talk/calls#quand-ca-echoue) décrit la mise à l'écart.
-- **`EVENT_STREAM_CONSUMER_ON_FAILURE`** vaut pour tous les pilotes. Une autre valeur empêche le service
-  de démarrer. [Un handler qui échoue](/fr/run/streams#un-handler-qui-echoue) détaille les trois.
-- **`EVENT_STREAM_CONSUMER_BACKOFF_TIMES`** : avec `2,4,8`, l'événement est retenté 2 s après le premier
-  échec, 4 s après le deuxième, puis toutes les 8 s. Les essais ne s'arrêtent pas : c'est ce que promet
-  `block`, et `stream:skip` débloque le service. Une valeur illisible empêche le service de démarrer ;
-  de même pour `EVENT_STREAM_PUBLISHER_POLLING_BACKOFF_TIMES`.
+- **`EVENT_STREAM_CONSUMER_ON_FAILURE`** et **`EVENT_STREAM_CONSUMER_BACKOFF_TIMES`** valent pour les
+  handlers qui ne disent rien. Un handler les remplace par ses options
+  (`#[stream_handler(tries = 3, backoff = [10.seconds(), 1.minutes()], on_failure = defer)]`), un flux
+  par sa déclaration (`Stream::driver("redis").tries(3)…`, plus bas) ; le consumer prend celles du
+  handler, sinon celles du flux, sinon ces réglages. Une autre valeur que `block`, `skip` ou `defer`
+  empêche le service de démarrer. [Un handler qui échoue](/fr/run/streams#un-handler-qui-echoue)
+  détaille les trois.
+- **Les attentes** : avec `2,4,8`, le handler est retenté 2 s après le premier échec, 4 s après le
+  deuxième, puis toutes les 8 s. Avec `block`, les essais ne s'arrêtent pas, et `stream:skip` débloque le
+  service ; avec `skip` et `defer`, ils s'arrêtent après `tries` (1 par défaut). Une valeur illisible
+  empêche le service de démarrer ; de même pour `EVENT_STREAM_PUBLISHER_POLLING_BACKOFF_TIMES`.
+- **`EVENT_STREAM_CONSUMER_DRIVER=direct`** traite chaque événement dès qu'il le tire, puis le confirme :
+  le transport le garde entre-temps, rien ne se perd. Ses échecs `defer` et ses traitements
+  `handle_once` sont gardés par le transport. `inbox` écrit d'abord l'événement dans la table du service ;
+  il vient de la bibliothèque `laravel-microservice-stream-consumer-inbox`. Un consumer choisi mais non
+  enregistré empêche le service de démarrer.
 - **`EVENT_STREAM_CONSUMER_WAIT_TIME`**, **`EVENT_STREAM_CONSUMER_BATCH_COUNT`** et
   **`EVENT_STREAM_CONSUMER_TAKEOVER_TIME`** valent pour tous les pilotes ; chacun les applique avec les
   moyens de son serveur : [Redis](/fr/reference/stream-redis).
@@ -52,10 +60,6 @@ une liste de durées par `_TIMES`, un nombre par `_COUNT`.
   plusieurs processus, et après un redémarrage. Tous les processus du service doivent avoir la même
   valeur. Un pilote qui ne sait pas tenir un lecteur unique fait échouer `stream:consume` : voir
   [écrire un pilote](/fr/extend/driver).
-- **`EVENT_STREAM_FAILED_DRIVER=redis`** note chaque échec dans le Redis commun, sous
-  `microservice:failed:{service}`. Avec `defer`, un service dont `EVENT_STREAM_FAILED_CONNECTION` ne
-  nomme aucune de ses connexions Redis refuse de démarrer. `database` les note dans la table `event_stream_failures`, créée à
-  la migration seulement avec ce réglage.
 - **`EVENT_STREAM_TRANSPORT_DRIVER`** vaut `redis` par défaut, comme `RPC_DRIVER` vaut `http` : un
   service qui oublie d'ajouter la bibliothèque `laravel-microservice-stream-transport-redis` refuse de
   démarrer au lieu de perdre ses événements.
@@ -73,9 +77,6 @@ une liste de durées par `_TIMES`, un nombre par `_COUNT`.
 - Une valeur illisible d'un réglage à choix fermé (`EVENT_STREAM_CONSUMER_ON_FAILURE`,
   `EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER`) ou d'une liste d'attentes empêche le service de
   démarrer. Laravel Rust signale alors tous les réglages illisibles d'un coup.
-- **`EVENT_STREAM_CONSUMER_HANDLE_ONCE=true`** crée la table `event_stream_consumptions` et permet à un handler de
-  porter [`handle_once`](/fr/talk/events#ce-que-le-paquet-garantit). Sans ce réglage, un service qui a
-  un handler marqué refuse de démarrer : il se croirait protégé sans l'être.
 - **`EVENT_STREAM_TRANSPORT_DRIVER=memory`** garde les événements dans le processus : pour les tests,
   qui le règlent eux-mêmes. `discard` les
   jette, comme le pilote du même nom des files, du cache et de la diffusion de Laravel Rust.
@@ -127,12 +128,43 @@ pub fn configure() -> ApplicationBuilder {
 
 | Méthode | Ce qu'elle déclare |
 |---|---|
-| `service(nom, adresse)` | un service que celui-ci appelle |
 | `keep::<Copie>()` | une [copie](/fr/talk/copies) que ce service garde |
-| `stream(nom, Stream::driver(…))` | un flux en plus du flux `default` |
+| `stream(nom, Stream::driver(…))` | un flux en plus du flux `default`, ou `default` avec un autre pilote ou d'autres options |
 
-Un flux en plus lit et écrit la clé `microservice:{nom}`. Il se déclare chez le service qui envoie
-et chez ceux qui lisent, et l'ordre ne vaut qu'à l'intérieur d'un même flux : lisez
+Un flux se déclare avec son pilote, puis, au besoin, les options d'échec de ses handlers. Chez
+`analytics`, qui lit aussi les copies d'`iam` sur leur propre flux, et ne bloque pas `default` sur un
+échec :
+
+```rust
+// services/analytics/src/config/microservice.rs
+use laravel::config::{Config, Env};
+use laravel::time::ToSpan;
+use laravel_microservice::Microservice;
+use laravel_microservice::stream::{OnHandleFailure, Stream};
+use laravel_microservice_rpc_http::RpcHttp;
+
+pub fn microservice(config: &mut Config, env: &Env) {
+    config
+        .section_mut::<RpcHttp>()
+        .service("iam", env.require::<String>("IAM_HOST"));
+    config
+        .section_mut::<Microservice>()
+        .stream(
+            "default",
+            Stream::driver("redis")
+                .tries(3)
+                .backoff([10.seconds(), 1.minutes()])
+                .on_failure(OnHandleFailure::Defer),
+        )
+        .stream("shadows", Stream::driver("redis"));
+}
+```
+
+`default` existe sans déclaration, avec `EVENT_STREAM_TRANSPORT_DRIVER` et les réglages du service ; le
+déclarer remplace son pilote et ses options. Tout autre flux se déclare, chez le service qui envoie et
+chez ceux qui lisent : un `emit()` vers un flux non déclaré échoue, dans la transaction de l'appelant,
+et `stream:consume --stream=…` refuse de démarrer. Avec Redis, un flux lit et écrit la clé
+`stream:{stream}`. L'ordre ne vaut qu'à l'intérieur d'un même flux : lisez
 [une source sur son propre flux](/fr/talk/copies#une-source-sur-son-propre-flux) avant d'en ajouter un.
 
 ## Les tables
@@ -141,17 +173,16 @@ et chez ceux qui lisent, et l'ordre ne vaut qu'à l'intérieur d'un même flux :
 |---|---|---|
 | `event_stream_publications` | `migrate`, avec `EVENT_STREAM_PUBLISHER_DRIVER=polling` (le défaut) | l'outbox de `polling` : les événements émis, avec leur état d'envoi |
 | `event_stream_publication_relays` | `migrate`, avec `polling` et `EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER=database` (le défaut) | une ligne par flux : le `stream:publish` qui l'envoie en ce moment |
-| `event_stream_consumptions` | `EVENT_STREAM_CONSUMER_HANDLE_ONCE` | traitements déjà faits |
-| `event_stream_failures` | `EVENT_STREAM_FAILED_DRIVER=database` | échecs notés par `defer` |
+| `event_stream_consumptions` | `migrate`, avec `EVENT_STREAM_CONSUMER_DRIVER=inbox` | l'inbox : les événements reçus, un par handler, avec leur état de traitement |
 
 Un champ qui désigne autre chose que la ligne commence par le nom de cette chose (`event_name`,
 `stream_name`) ; une date finit par `_at`, un nombre par `_count`. Le JSON de l'enveloppe, lui, garde
 ses propres noms (`id`, `name`, `stream`…).
 
-Champs de `event_stream_failures` : `id` (clé), `event_id`, `event_name`, `stream_name`,
-`handler_name`, `envelope` (l'enveloppe entière), `last_error`, `first_failed_at`, `last_failed_at`,
-`failure_count`. Le couple `event_id`, `handler_name` est unique : un deuxième échec du même handler
-sur le même événement met à jour sa ligne. Une note dans Redis a les mêmes champs.
+Avec `direct`, le service n'a aucune table de réception : ses échecs `defer` et ses traitements
+`handle_once` sont gardés par le transport. Chez Redis, un échec garde les champs `handler_name`,
+`envelope`, `last_error`, `failure_count`, `first_failed_at`, `last_failed_at` ; un deuxième échec du
+même handler sur le même événement ajoute un à `failure_count`.
 
 Champs de `event_stream_publications` : `id` (clé, nombre croissant donné par la base : l'ordre
 d'envoi), `event_id` (l'identifiant de l'événement, celui de l'enveloppe), `event_name`, `stream_name`,

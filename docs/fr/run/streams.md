@@ -11,11 +11,11 @@ gestionnaire de processus :
 | Commande | Quand | Rôle |
 |---|---|---|
 | `stream:publish` | avec `EVENT_STREAM_PUBLISHER_DRIVER=polling` (le défaut) | envoie ce que le service a émis, depuis l'outbox |
-| `stream:consume` | si le service lit des événements | les remet à ses handlers |
+| `stream:consume` | si le service lit des événements | les remet à ses handlers ; `--stream=shadows` pour un autre flux que `default`, dans un processus à part |
 
-Sans `stream:publish`, les événements restent dans l'outbox : `stream:status` les compte dans « Not yet
-sent ». Arrêté par Ctrl+C, `stream:publish` finit le passage en cours, comme `queue:work` finit ses
-jobs.
+Sans `stream:publish`, les événements restent dans l'outbox : `stream:monitor` les compte dans « Not
+yet sent ». Arrêtés par Ctrl+C, `stream:publish` et `stream:consume` finissent ce qu'ils ont en cours,
+comme `queue:work` finit ses jobs.
 
 ## Planifier
 
@@ -30,10 +30,10 @@ use laravel::schedule::{self, Schedule};
 fn stream_maintenance(schedule: &mut Schedule) {
     // avec EVENT_STREAM_PUBLISHER_DRIVER=polling (le défaut)
     schedule.command("stream:prune-publications").daily();
-    // avec EVENT_STREAM_CONSUMER_HANDLE_ONCE=true
+    // avec EVENT_STREAM_CONSUMER_DRIVER=inbox
     schedule.command("stream:prune-consumptions").daily();
-    // avec EVENT_STREAM_CONSUMER_ON_FAILURE=defer
-    schedule.command("stream:flush --hours=168").daily();
+    // avec des handlers en defer
+    schedule.command("stream:flush-failures --hours=168").daily();
     // toujours
     schedule.command("stream:trim").daily();
 }
@@ -42,69 +42,100 @@ fn stream_maintenance(schedule: &mut Schedule) {
 | Commande | Ce qu'elle évite |
 |---|---|
 | `stream:prune-publications` | une outbox sans fin |
-| `stream:prune-consumptions` | une table de traitements sans fin |
-| `stream:flush --hours=168` | des échecs notés gardés sans fin |
+| `stream:prune-consumptions` | une inbox sans fin |
+| `stream:flush-failures --hours=168` | des échecs gardés sans fin |
 | `stream:trim` | un flux qui remplit la mémoire de Redis |
 
 `stream:prune-publications` retire les anciennes lignes publiées, jamais celles dont l'envoi reste à faire.
-`stream:prune-consumptions` garde 7 jours : au-delà, un événement relu serait traité de nouveau par un
-handler `handle_once`. `stream:trim` ne retire que ce que tous les services lecteurs ont confirmé.
+`stream:prune-consumptions` garde 7 jours : au-delà, un événement relu serait traité de nouveau. Avec
+`direct`, les traitements `handle_once` gardés par le transport expirent d'eux-mêmes après 7 jours.
+`stream:trim` ne retire que ce que tous les services lecteurs ont confirmé.
 
 ## Un handler qui échoue
 
-Chaque service choisit sa conduite, pour chaque flux qu'il lit.
+Un handler qui échoue est retenté jusqu'à `tries` fois, avec une attente entre deux essais ; puis sa
+règle s'applique. Les trois se règlent sur le handler, sinon sur la déclaration du flux, sinon par les
+réglages du service :
 
-| Valeur | Ce qui arrive à l'événement | Les suivants |
+```rust
+// services/analytics/src/handlers.rs
+#[stream_handler(tries = 3, backoff = [10.seconds(), 1.minutes()], on_failure = defer)]
+pub async fn record_signup(event: UserRegistered) -> laravel::Result<()> {
+    // …
+}
+```
+
+| Règle | Ce qui arrive au handler | Les événements suivants |
 |---|---|---|
-| `block` (défaut) | retenté jusqu'à réussir | attendent |
-| `skip` | confirmé et abandonné | passent |
-| `defer` | confirmé, échec noté | passent |
+| `block` (défaut) | retenté jusqu'à réussir, `tries` ne compte pas | attendent |
+| `skip` | abandonné pour cet événement | passent |
+| `defer` | son échec est gardé pour une relance | passent |
 
 Prenez `block` quand l'ordre compte, ou quand un service pas encore redéployé doit attendre un
 événement qu'il ne sait pas encore lire. Si le service tourne en plusieurs processus, ou peut
 redémarrer pendant qu'un événement bloque, ajoutez `EVENT_STREAM_CONSUMER_SINGLE=true` : sans lui,
-l'ordre n'est pas garanti entre les processus. L'attente entre deux essais se règle par
-`EVENT_STREAM_CONSUMER_BACKOFF_TIMES`, et `stream:status` affiche combien de fois l'événement bloquant a été essayé.
+l'ordre n'est pas garanti entre les processus. Les autres handlers de l'événement, déjà passés, ne
+sont pas relancés : seul celui qui échoue est retenté. `stream:monitor` affiche combien de fois
+l'événement bloquant a été remis au service.
+
+Pendant qu'un handler tourne ou attend, `stream:consume` redit au transport, tous les tiers de
+`EVENT_STREAM_CONSUMER_TAKEOVER_TIME`, qu'il tient encore l'événement. S'il n'y arrive pas pendant deux
+tiers de ce délai, par exemple coupé de Redis, il arrête lui-même le handler : un autre processus ne
+reprend l'événement qu'au bout du délai entier, et les deux ne tournent jamais en même temps.
 
 ### Avec `defer`
 
 ```
-analytics lit « Ada inscrite »
-  record_signup échoue ──► noté dans le Redis commun, sous microservice:failed:analytics
-                           (le message entier, le handler, l'erreur, les dates du premier
-                           et du dernier échec, le nombre d'échecs)
-                      ──► le message est confirmé, les suivants sont lus
+consumer direct          handler record_signup        transport Redis
+ │── pull ───────────────────────────────────────────►│
+ │◄── Ada ────────────────────────────────────────────│
+ │── record_signup(Ada) ──►│ échoue 3 fois
+ │── record_failure(Ada, record_signup, erreur) ─────►│ fiche dans stream:{stream}:{service}:failures
+ │── acknowledge(Ada) ───────────────────────────────►│ les suivants sont lus
 ```
 
-Si plusieurs handlers du service lisent cet événement, seul celui qui a échoué est noté, et lui seul
-sera relancé. Une note par événement et par handler : livré de nouveau et en échec une seconde fois,
-le même handler met à jour sa note au lieu d'en ajouter une. La note garde le message entier :
-`stream:trim` peut retirer l'événement du flux sans que la relance le perde. Avec
-`EVENT_STREAM_FAILED_DRIVER=database`, les notes vont dans la table `event_stream_failures` du service.
+Si plusieurs handlers du service lisent cet événement, seul celui qui a échoué est gardé, et lui seul
+sera relancé. Un échec par événement et par handler : livré de nouveau et en échec une seconde fois,
+le même handler ajoute un échec au premier au lieu d'en créer un autre. L'échec garde le message
+entier : `stream:trim` peut retirer l'événement du flux sans que la relance le perde. Avec le consumer
+`inbox`, les échecs sont des lignes de sa table.
 
 ```shell
 # les échecs d'analytics, les plus récents d'abord
-./analytics stream:failed
-# les relancer tous, ceux d'un événement, ou les choisir par nom d'événement et par handler
-./analytics stream:retry all
-./analytics stream:retry <identifiant de l'événement>
-./analytics stream:retry all --event=iam.user.registered --handler=record_signup
+./analytics stream:list-failures
+# les renvoyer tous, ceux d'un événement, ou les choisir par nom d'événement et par handler
+./analytics stream:retry-failures all
+./analytics stream:retry-failures <identifiant de l'événement>
+./analytics stream:retry-failures all --event=iam.user.registered --handler=record_signup
 ```
 
-La relance exécute le handler avec le message gardé et n'écrit rien dans le flux : les autres
-services ne reçoivent rien. Réussie, elle retire la note ; ratée, elle garde la note avec la nouvelle
-erreur. Une seule relance tourne à la fois par service. Un handler renommé depuis l'échec n'est plus
-trouvé : la note reste et la commande le signale.
+```
+stream:retry-failures     consumer direct              transport Redis
+ │── retry(échec d'Ada) ──►│
+ │                         │── retry_failure ─────────►│ fiche copiée dans stream:{stream}:{service}:retries,
+ │                         │                           │ puis effacée
 
-Si la note ne peut pas être écrite, par exemple quand Redis ne répond pas, l'événement n'est pas
-confirmé : il revient, comme avec `block`, jusqu'à ce que la note s'écrive.
+stream:consume (consumer direct)   handler record_signup   transport Redis
+ │── pull ───────────────────────────────────────────────►│
+ │◄── Ada, pour record_signup seulement ──────────────────│
+ │── record_signup(Ada) ──►│
+ │── acknowledge ────────────────────────────────────────►│
+```
+
+La relance passe par les relances du service, que seul `analytics` lit : les autres services ne
+reçoivent rien. Réussie, l'échec est fini ; ratée, il revient dans la liste avec un échec de plus.
+Deux relances lancées en même temps ne renvoient un échec qu'une fois. Un handler renommé depuis
+l'échec n'est plus trouvé : l'échec reste et la commande le signale.
+
+Si l'échec ne peut pas être gardé, par exemple quand Redis ne répond pas, l'événement n'est pas
+confirmé : il revient, comme avec `block`, jusqu'à ce que l'échec soit gardé.
 
 `defer` ne garde pas l'ordre. Un événement relancé après de plus récents peut écraser une valeur.
 
-### Avec `block` ou `skip`
+### Débloquer un service
 
-Avec `block`, l'événement entier revient : les handlers qui avaient réussi sont exécutés de nouveau,
-sauf ceux marqués `handle_once`. Pour débloquer un service avant d'avoir corrigé :
+Avec `block`, un handler qui échoue toujours retient le flux. Pour débloquer le service avant d'avoir
+corrigé :
 
 ```shell
 # écarte le plus ancien en échec : ce service ne le traitera pas
@@ -126,18 +157,18 @@ qu'il a déjà traité ; les autres sont exécutés de nouveau, et doivent le su
 ## Voir où en est le service
 
 ```shell
-# retard, échecs de consommation, envois pas encore partis
-./analytics stream:status
+# retard, échecs, envois pas encore partis
+./analytics stream:monitor
 # abandonner un échec sans le relancer, ou tous ceux de plus de deux jours
-./analytics stream:forget <identifiant de l'événement>
-./analytics stream:flush --hours=48
+./analytics stream:forget-failure <identifiant de l'événement>
+./analytics stream:flush-failures --hours=48
 ```
 
 Un service retiré garde sa position, et `stream:trim` conserve tout ce qu'il n'a pas lu. Supprimez
-son groupe :
+son groupe dans chaque flux qu'il lisait, `{stream}` étant le nom du flux :
 
 ```shell
-redis-cli -n 5 XGROUP DESTROY microservice:events analytics
+redis-cli -n 5 XGROUP DESTROY stream:{stream} analytics
 ```
 
 ## Archiver

@@ -8,6 +8,11 @@ use laravel::console::Shutdown;
 pub struct Backoff(Vec<Duration>);
 
 impl Backoff {
+    // no wait at all when the list is empty
+    pub fn new(waits: impl IntoIterator<Item = Duration>) -> Self {
+        Self(waits.into_iter().collect())
+    }
+
     pub fn wait_after(&self, failures: u32) -> Duration {
         let index = usize::try_from(failures.saturating_sub(1)).unwrap_or(usize::MAX);
 

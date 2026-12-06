@@ -13,7 +13,27 @@ laravel-microservice-stream-transport-redis = "0.1"
 | Variable | Défaut | Rôle |
 |---|---|---|
 | `EVENT_STREAM_TRANSPORT_REDIS_CONNECTION` | `shared` | connexion Redis |
-| `EVENT_STREAM_TRANSPORT_REDIS_KEY` | `microservice:events` | clé du flux `default` |
+| `EVENT_STREAM_TRANSPORT_REDIS_PREFIX` | `stream` | début de toutes les clés du pilote |
+
+## Clés
+
+Chaque clé suit la même règle, du plus large au plus précis : `stream:{stream}`, puis le service, puis
+ce qu'il garde.
+
+| Clé | Type | Contenu |
+|---|---|---|
+| `stream:{stream}` | flux | événements |
+| `stream:{stream}:{service}:reader` | verrou | lecteur unique |
+| `stream:{stream}:{service}:failures` | index | échecs |
+| `stream:{stream}:{service}:failures:{event_id}:{handler}` | fiche | un échec |
+| `stream:{stream}:{service}:retries` | flux | relances |
+| `stream:{stream}:{service}:consumptions:{event_id}:{handler}` | marque, 7 jours | traitement réussi |
+
+`{stream}` est le nom du flux, `{service}` celui du service. Dans le flux, chaque service lit avec son propre groupe de
+lecture, nommé comme lui ; il lit ses relances avec le même groupe. `polling` tient, quand ses relais
+sont dans Redis, la clé `stream:{stream}:{service}:relay`.
+
+## Lecture
 
 La lecture se règle pour tout pilote, dans [la configuration](/fr/reference/configuration). Le pilote
 Redis s'en sert ainsi :
@@ -26,6 +46,16 @@ Redis s'en sert ainsi :
 
 Chaque processus `stream:consume` lit sous le nom `{service}:{uuid}`, tiré à son démarrage. Redis note
 sous ce nom chaque événement qu'il lui donne, jusqu'à sa confirmation.
+
+| Opération du transport | Chez Redis |
+|---|---|
+| `pull` | `XAUTOCLAIM`, puis `XREADGROUP` sur le flux et les relances |
+| `renew` | `XCLAIM` de ce que ce processus tient encore |
+| `acknowledge` | `XACK` ; une relance est aussi effacée |
+| `release` | rien : l'entrée reste à ce processus, relue en premier |
+| `record_failure` | `HSET` de la fiche, `ZADD` dans l'index |
+| `retry_failure` | fiche copiée dans les relances par `XADD`, puis effacée, en un seul script |
+| `was_handled`, `record_handled` | `EXISTS`, `SET … PX` |
 
 L'attente des nouveaux événements bloque la connexion qui la porte : le pilote la fait sur une
 connexion à part, comme le demande la doc Redis de Laravel Rust, pour ne pas retenir les autres
@@ -41,7 +71,7 @@ pas, même pendant un long traitement ou une attente entre deux essais. S'il meu
 repris par un autre après `EVENT_STREAM_CONSUMER_TAKEOVER_TIME`.
 
 **Lecteur unique** (`EVENT_STREAM_CONSUMER_SINGLE=true`) : un seul processus du service lit à la fois.
-Il tient la clé `{EVENT_STREAM_TRANSPORT_REDIS_KEY}:reader:{service}` et la prolonge toutes les
+Il tient la clé `stream:{stream}:{service}:reader` et la prolonge toutes les
 `EVENT_STREAM_CONSUMER_TAKEOVER_TIME / 3` tant qu'il vit ; les autres
 attendent. En prenant la main, un processus reprend tout ce que le service avait en cours, puis le
 traite du plus ancien au plus récent avant les nouveaux :
@@ -65,14 +95,15 @@ Un arrêt propre rend la clé tout de suite : l'autre processus prend la main sa
 
 L'ordre ne vaut qu'à l'intérieur d'un flux. Par défaut tous les événements partent sur un seul.
 
-Après un échec, la conduite se règle par `EVENT_STREAM_CONSUMER_ON_FAILURE`, commune à tous les
-pilotes : voir [la configuration](/fr/reference/configuration).
+Après un échec, la conduite se règle sur le handler, sur le flux ou par
+`EVENT_STREAM_CONSUMER_ON_FAILURE`, communs à tous les pilotes : voir
+[la configuration](/fr/reference/configuration).
 
 | Valeur | Conduite |
 |---|---|
-| `block` | l'événement est retenté avant les suivants, après les attentes de `EVENT_STREAM_CONSUMER_BACKOFF_TIMES` |
-| `skip` | il est abandonné |
-| `defer` | il est noté, puis retenté à la demande |
+| `block` | le handler est retenté avant les événements suivants, après les attentes |
+| `skip` | il est abandonné pour cet événement |
+| `defer` | l'échec est gardé dans `stream:{stream}:{service}:failures`, puis relancé à la demande |
 
 [Un handler qui échoue](/fr/run/streams#un-handler-qui-echoue) les détaille.
 

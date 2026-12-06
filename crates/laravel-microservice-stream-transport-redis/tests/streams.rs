@@ -66,18 +66,28 @@ pub async fn record_signup(event: UserRegistered, signups: Inject<Signups>) -> l
     Ok(())
 }
 
-// each test writes its own stream, and its services carry their own names
+// each test writes its own keys, and its services carry their own names
 struct Bench {
+    prefix: String,
+    // the `default` stream
     key: String,
     services: Vec<String>,
 }
 
 impl Bench {
     fn new() -> Self {
+        let prefix = format!("microservice-tests:{}", Uuid::new_v4());
+
         Self {
-            key: format!("microservice-tests:{}:events", Uuid::new_v4()),
+            key: format!("{prefix}:default"),
+            prefix,
             services: Vec::new(),
         }
+    }
+
+    // what a service keeps about the `default` stream, such as its failures
+    fn service_key(&self, service: &str, object: &str) -> String {
+        format!("{}:{service}:{object}", self.key)
     }
 
     async fn service<const N: usize>(&mut self, name: &str, envs: [(&str, &str); N]) -> laravel::Result<Application> {
@@ -99,7 +109,7 @@ impl Bench {
                 ("EVENT_STREAM_TRANSPORT_DRIVER", "redis"),
                 // these tests are about the transport: the event leaves at the commit, without an outbox
                 ("EVENT_STREAM_PUBLISHER_DRIVER", "direct"),
-                ("EVENT_STREAM_TRANSPORT_REDIS_KEY", self.key.as_str()),
+                ("EVENT_STREAM_TRANSPORT_REDIS_PREFIX", self.prefix.as_str()),
                 ("EVENT_STREAM_CONSUMER_WAIT_TIME", "1"),
             ])
             .with_envs(envs)
@@ -119,6 +129,7 @@ impl Bench {
             })
             .with_services(|app| {
                 app.instance(Signups::default());
+                app.instance(Mails::default());
             })
             .create();
         app.boot().await?;
@@ -126,22 +137,15 @@ impl Bench {
         Ok(app)
     }
 
-    // nothing stays in Redis after a test
+    // nothing stays in Redis after a test: every key it wrote starts with its prefix
     async fn clean(&self, app: &Application) -> laravel::Result<()> {
-        let key = self.key.clone();
-        let services = self.services.clone();
+        let pattern = format!("{}:*", self.prefix);
 
         app.scope(async move || -> laravel::Result<()> {
             let redis = shared()?;
-            let _: u64 = redis.command("DEL").arg(&key).await?;
-            for service in services {
-                let _: u64 = redis.command("DEL").arg(format!("{key}:reader:{service}")).await?;
-                let index = format!("microservice:failed:{service}");
-                let members: Vec<String> = redis.command("ZRANGE").arg(&index).arg(0).arg(-1).await?;
-                for member in members {
-                    let _: u64 = redis.command("DEL").arg(format!("{index}:{member}")).await?;
-                }
-                let _: u64 = redis.command("DEL").arg(&index).arg(format!("{index}:lock")).await?;
+            let keys: Vec<String> = redis.command("KEYS").arg(&pattern).await?;
+            if !keys.is_empty() {
+                let _: u64 = redis.command("DEL").arg(&keys).await?;
             }
 
             Ok(())
@@ -169,6 +173,12 @@ async fn emit(iam: &Application, user_ids: &[i64]) -> laravel::Result<()> {
 
 async fn signups(app: &Application) -> laravel::Result<Inject<Signups>> {
     app.scope(async || laravel::resolve::<Signups>().await).await
+}
+
+// stopped as a process dies, without leaving: done only once nothing of it still writes to Redis
+async fn stop(consumer: JoinHandle<()>) {
+    consumer.abort();
+    let _ = consumer.await;
 }
 
 // `stream:consume` runs until the test stops it
@@ -325,7 +335,9 @@ async fn notifications_and_analytics_each_read_every_registration_even_those_bef
         Ok(recorded.all() == [42, 7] && sent.all() == [42, 7])
     })
     .await?;
-    consumers.iter().for_each(JoinHandle::abort);
+    for consumer in consumers {
+        stop(consumer).await;
+    }
 
     bench.clean(&iam).await
 }
@@ -350,7 +362,7 @@ async fn with_block_bob_waits_until_ada_is_recorded() -> laravel::Result<()> {
 
     // the second try comes 2 s later
     eventually("Ada, then Bob", async || Ok(recorded.all() == [42, 7])).await?;
-    consumer.abort();
+    stop(consumer).await;
 
     bench.clean(&iam).await
 }
@@ -368,11 +380,11 @@ async fn with_skip_ada_is_acknowledged_and_dropped() -> laravel::Result<()> {
 
     let consumer = consume(&analytics);
     eventually("Bob is recorded", async || Ok(recorded.all() == [7])).await?;
-    consumer.abort();
+    stop(consumer).await;
 
     assert_eq!(pending(&analytics, &bench.key, &bench.services[1]).await?, 0);
     analytics
-        .command("stream:failed")
+        .command("stream:list-failures")
         .await
         .assert_error_output_contains("No failed events.");
 
@@ -398,10 +410,10 @@ async fn with_defer_ada_is_noted_in_redis_then_retried_alone() -> laravel::Resul
 
     let consumer = consume(&analytics);
     eventually("Bob is recorded", async || Ok(recorded.all() == [7])).await?;
-    consumer.abort();
+    stop(consumer).await;
     assert_eq!(pending(&analytics, &bench.key, &bench.services[1]).await?, 0);
 
-    let index = format!("microservice:failed:{}", bench.services[1]);
+    let index = bench.service_key(&bench.services[1], "failures");
     let (members, note) = analytics
         .scope({
             let index = index.clone();
@@ -422,13 +434,20 @@ async fn with_defer_ada_is_noted_in_redis_then_retried_alone() -> laravel::Resul
     assert_eq!(note["failure_count"], "1");
     assert_eq!(note["first_failed_at"], note["last_failed_at"]);
 
-    analytics.command("stream:retry all").await.assert_successful();
-
-    assert_eq!(recorded.all(), [7, 42]);
+    analytics.command("stream:retry-failures all").await.assert_successful();
     let left: u64 = analytics
         .scope(async move || -> laravel::Result<u64> { shared()?.command("EXISTS").arg(&index).await })
         .await?;
     assert_eq!(left, 0);
+
+    let consumer = consume(&analytics);
+    eventually("Ada is recorded at her retry", async || Ok(recorded.all() == [7, 42])).await?;
+    stop(consumer).await;
+    let retries = bench.service_key(&bench.services[1], "retries");
+    let retries_left: u64 = analytics
+        .scope(async move || -> laravel::Result<u64> { shared()?.command("XLEN").arg(&retries).await })
+        .await?;
+    assert_eq!(retries_left, 0, "a retry handled goes from Redis");
 
     bench.clean(&iam).await
 }
@@ -440,7 +459,7 @@ async fn ada_failing_twice_keeps_one_note_with_two_failures() -> laravel::Result
         .service("analytics", [("EVENT_STREAM_CONSUMER_ON_FAILURE", "defer")])
         .await?;
     signups(&analytics).await?.down_for(42, u32::MAX);
-    let index = format!("microservice:failed:{}", bench.services[0]);
+    let index = bench.service_key(&bench.services[0], "failures");
 
     let (count, failure_count) = analytics
         .scope(async move || -> laravel::Result<(u64, String)> {
@@ -468,7 +487,7 @@ async fn ada_failing_twice_keeps_one_note_with_two_failures() -> laravel::Result
 async fn a_renamed_handler_is_reported_and_its_note_stays() -> laravel::Result<()> {
     let mut bench = Bench::new();
     let analytics = bench.service("analytics", []).await?;
-    let index = format!("microservice:failed:{}", bench.services[0]);
+    let index = bench.service_key(&bench.services[0], "failures");
     let ada = analytics
         .scope(async || streams::envelope(&UserRegistered { user_id: 42 }))
         .await?;
@@ -504,7 +523,7 @@ async fn a_renamed_handler_is_reported_and_its_note_stays() -> laravel::Result<(
         .await?;
 
     analytics
-        .command("stream:retry all")
+        .command("stream:retry-failures all")
         .await
         .assert_exit_code(1)
         .assert_error_output_contains("no such handler");
@@ -517,25 +536,76 @@ async fn a_renamed_handler_is_reported_and_its_note_stays() -> laravel::Result<(
 }
 
 #[tokio::test]
-async fn one_retry_at_a_time() -> laravel::Result<()> {
+async fn two_retries_at_once_send_ada_back_once() -> laravel::Result<()> {
     let mut bench = Bench::new();
-    let analytics = bench.service("analytics", []).await?;
-    let lock = format!("microservice:failed:{}:lock", bench.services[0]);
+    let analytics = bench
+        .service("analytics", [("EVENT_STREAM_CONSUMER_ON_FAILURE", "defer")])
+        .await?;
+    signups(&analytics).await?.down_for(42, 1);
     analytics
-        .scope(async move || -> laravel::Result<()> {
-            let _: String = shared()?.command("SET").arg(&lock).arg("another").await?;
+        .scope(async || streams::receive(&streams::envelope(&UserRegistered { user_id: 42 })?).await)
+        .await?;
 
-            Ok(())
+    let (first, second) = tokio::join!(
+        analytics.command("stream:retry-failures all"),
+        analytics.command("stream:retry-failures all")
+    );
+    first.assert_successful();
+    second.assert_successful();
+
+    let retries = bench.service_key(&bench.services[0], "retries");
+    let sent_back: u64 = analytics
+        .scope(async move || -> laravel::Result<u64> { shared()?.command("XLEN").arg(&retries).await })
+        .await?;
+    assert_eq!(sent_back, 1);
+
+    bench.clean(&analytics).await
+}
+
+// notifications sends a welcome mail once, however many times the invitation comes
+#[derive(Debug, Clone, PartialEq, Event, Serialize, Deserialize)]
+#[event(name = "iam.user.invited")]
+pub struct UserInvited {
+    pub user_id: i64,
+}
+
+#[derive(Default)]
+pub struct Mails(Mutex<Vec<i64>>);
+
+#[stream_handler(handle_once)]
+pub async fn send_welcome(event: UserInvited, mails: Inject<Mails>) -> laravel::Result<()> {
+    mails.0.lock().expect("mails").push(event.user_id);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn handle_once_keeps_what_was_handled_on_the_redis_server_for_seven_days() -> laravel::Result<()> {
+    let mut bench = Bench::new();
+    let notifications = bench.service("notifications", []).await?;
+    let service = bench.services[0].clone();
+
+    let (mails, lifetime) = notifications
+        .scope({
+            let key = bench.service_key(&service, "consumptions");
+            async move || -> laravel::Result<(Vec<i64>, i64)> {
+                let invited = streams::envelope(&UserInvited { user_id: 42 })?;
+                streams::receive(&invited).await?;
+                streams::receive(&invited).await?;
+                let redis = shared()?;
+                let handled: Vec<String> = redis.command("KEYS").arg(format!("{key}:{}:*", invited.id)).await?;
+                let lifetime: i64 = redis.command("PTTL").arg(&handled[0]).await?;
+                let mails = laravel::resolve::<Mails>().await?.0.lock().expect("mails").clone();
+
+                Ok((mails, lifetime))
+            }
         })
         .await?;
 
-    analytics
-        .command("stream:retry all")
-        .await
-        .assert_exit_code(1)
-        .assert_error_output_contains("another stream:retry is running");
+    assert_eq!(mails, [42]);
+    assert!(lifetime > 6 * 24 * 3600 * 1000, "{lifetime} ms");
 
-    bench.clean(&analytics).await
+    bench.clean(&notifications).await
 }
 
 #[tokio::test]
@@ -579,7 +649,7 @@ async fn what_a_vanished_instance_left_is_taken_over() -> laravel::Result<()> {
     let recorded = signups(&analytics).await?;
     let consumer = consume(&analytics);
     eventually("Ada is recorded", async || Ok(recorded.all() == [42])).await?;
-    consumer.abort();
+    stop(consumer).await;
     assert_eq!(pending(&analytics, &bench.key, &group).await?, 0);
 
     bench.clean(&iam).await
@@ -600,7 +670,7 @@ async fn skip_sets_aside_ada_then_everything_up_to_an_entry() -> laravel::Result
         Ok(pending(&analytics, &bench.key, &group).await? == 1)
     })
     .await?;
-    consumer.abort();
+    stop(consumer).await;
 
     analytics
         .command("stream:skip")
@@ -619,7 +689,7 @@ async fn skip_sets_aside_ada_then_everything_up_to_an_entry() -> laravel::Result
 
     let consumer = consume(&analytics);
     eventually("only the last one is recorded", async || Ok(recorded.all() == [8])).await?;
-    consumer.abort();
+    stop(consumer).await;
 
     bench.clean(&iam).await
 }
@@ -650,7 +720,7 @@ async fn status_shows_what_analytics_has_not_read_yet() -> laravel::Result<()> {
     emit(&iam, &[42, 7, 8]).await?;
 
     analytics
-        .command("stream:status")
+        .command("stream:monitor")
         .await
         .assert_successful()
         .assert_output_contains("3");
@@ -659,7 +729,7 @@ async fn status_shows_what_analytics_has_not_read_yet() -> laravel::Result<()> {
 }
 
 async fn lead_taken(app: &Application, key: &str, service: &str) -> laravel::Result<bool> {
-    let lead = format!("{key}:reader:{service}");
+    let lead = format!("{key}:{service}:reader");
 
     app.scope(async move || -> laravel::Result<bool> {
         let exists: u64 = shared()?.command("EXISTS").arg(&lead).await?;
@@ -690,7 +760,7 @@ async fn a_single_reader_keeps_ada_before_carla_across_a_crash() -> laravel::Res
         Ok(pending(&analytics, &bench.key, &group).await? == 2)
     })
     .await?;
-    crashed.abort();
+    stop(crashed).await;
     assert!(recorded.all().is_empty());
 
     // Ada's database is back, Carla registers, and the service restarts under a new reader name
@@ -698,7 +768,7 @@ async fn a_single_reader_keeps_ada_before_carla_across_a_crash() -> laravel::Res
     emit(&iam, &[9]).await?;
     let restarted = consume(&analytics);
     eventually("Ada, Bob, then Carla", async || Ok(recorded.all() == [42, 7, 9])).await?;
-    restarted.abort();
+    stop(restarted).await;
 
     bench.clean(&iam).await
 }
@@ -718,7 +788,7 @@ async fn a_single_reader_reads_with_a_takeover_time_of_zero() -> laravel::Result
     let reading = consume(&analytics);
     emit(&iam, &[42]).await?;
     eventually("Ada is recorded", async || Ok(recorded.all() == [42])).await?;
-    reading.abort();
+    stop(reading).await;
 
     bench.clean(&iam).await
 }
@@ -746,10 +816,10 @@ async fn a_second_process_waits_while_the_first_reads_then_takes_over() -> larav
     eventually("the first records Ada and Bob", async || Ok(by_first.all() == [42, 7])).await?;
     assert!(by_second.all().is_empty());
 
-    reading.abort();
+    stop(reading).await;
     emit(&iam, &[8]).await?;
     eventually("the second takes over", async || Ok(by_second.all() == [8])).await?;
-    waiting.abort();
+    stop(waiting).await;
 
     bench.clean(&iam).await
 }
@@ -774,7 +844,9 @@ async fn several_readers_never_take_what_a_living_one_holds() -> laravel::Result
     })
     .await?;
     tokio::time::sleep(Duration::from_secs(4)).await;
-    readers.iter().for_each(JoinHandle::abort);
+    for reader in readers {
+        stop(reader).await;
+    }
 
     assert_eq!(
         by_first.all().len() + by_second.all().len(),
@@ -799,7 +871,7 @@ async fn the_wait_between_tries_follows_the_setting() -> laravel::Result<()> {
 
     let consumer = consume(&analytics);
     eventually("Ada, then Bob", async || Ok(recorded.all() == [42, 7])).await?;
-    consumer.abort();
+    stop(consumer).await;
 
     bench.clean(&iam).await
 }
@@ -814,7 +886,7 @@ async fn an_unreachable_redis_doesnt_stop_consume() -> laravel::Result<()> {
     let consumer = consume(&analytics);
     tokio::time::sleep(Duration::from_millis(2500)).await;
     let stopped = consumer.is_finished();
-    consumer.abort();
+    stop(consumer).await;
 
     assert!(!stopped, "stream:consume stopped on the first Redis error");
 

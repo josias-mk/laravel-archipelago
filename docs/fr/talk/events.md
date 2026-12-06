@@ -307,7 +307,7 @@ meurt en plein lot garde son flux au plus le double (60 s), puis un autre le rep
 [son fournisseur](/fr/understand/service#les-fournisseurs), et `migrate` crée ses tables.
 
 Un événement part donc au plus `EVENT_STREAM_PUBLISHER_POLLING_SLEEP_TIME` après son commit. Si `stream:publish` ne
-tourne pas, rien ne part : `stream:status` affiche les publications en attente. Si le processus s'arrête
+tourne pas, rien ne part : `stream:monitor` affiche les publications en attente. Si le processus s'arrête
 entre l'envoi et la mise à jour de la ligne, l'événement repart une seconde fois avec le même `id`
 dans son enveloppe : un handler `handle_once` l'ignore, les autres doivent supporter de le recevoir
 deux fois.
@@ -323,18 +323,36 @@ Les lignes envoyées restent : `stream:prune-publications` retire celles de plus
 planifie [aucune commande](/fr/run/streams#planifier).
 
 **Traiter une seule fois, à la demande.** Le flux peut livrer deux fois le même événement après un
-arrêt. Un handler marqué `#[stream_handler(handle_once)]` ne le traite qu'une fois : le paquet ouvre
-une transaction autour de lui et y écrit une ligne dans `event_stream_consumptions`. À la seconde livraison,
-la ligne existe et le handler n'est pas appelé. S'il échoue, la ligne est annulée avec le reste.
+arrêt. Un handler marqué `#[stream_handler(handle_once)]` ne le traite qu'une fois. Comment, cela
+dépend du consumer choisi par `EVENT_STREAM_CONSUMER_DRIVER` :
+
+- **`direct`** (le défaut) demande au transport, avant le handler, si celui-ci a déjà réussi sur cet
+  événement ; sinon il le lance, puis fait garder la réussite par le transport pendant 7 jours. Avec
+  Redis, c'est la clé `stream:{stream}:{service}:consumptions:{event_id}:{handler}`.
+- **`inbox`** écrit l'événement dans sa table à l'arrivée, et passe la ligne à faite dans la transaction
+  du handler : chaque handler n'est traité qu'une fois, sans marque.
+
+```
+consumer direct          handler send_welcome        transport Redis
+ │── pull ────────────────────────────────────────────►│
+ │◄── Ada ─────────────────────────────────────────────│
+ │── was_handled(Ada, send_welcome) ──────────────────►│ non
+ │── send_welcome(Ada) ──►│ mail envoyé
+ │── record_handled(Ada, send_welcome, 7 jours) ──────►│
+ │── acknowledge(Ada) ────────────────────────────────►│
+
+Ada revient, livrée une seconde fois
+ │── was_handled(Ada, send_welcome) ──────────────────►│ oui : send_welcome n'est pas lancé
+```
 
 C'est le cas de [`send_welcome`](/fr/talk/copies#notifications-ecrit-au-nouvel-inscrit) de `notifications` :
 sa table `notifications` accepte une seconde ligne pour Ada, et une seconde livraison enverrait un second
 mail. Avec la marque, la seconde livraison est écartée. `record_signup` n'en a pas besoin : sa table refuse
 une seconde ligne pour Ada.
 
-La marque demande `EVENT_STREAM_CONSUMER_HANDLE_ONCE=true`. Elle couvre ce que le handler écrit dans sa base,
-et les jobs qu'il met en file, qui attendent la validation. Elle ne couvre pas un appel à un autre
-service. Un handler sans la marque doit supporter de recevoir deux fois le même événement.
+Avec `direct`, la réussite est gardée juste après le handler, hors de sa transaction : un arrêt entre
+la fin du handler et cette écriture laisse le handler repartir à la livraison suivante. Un handler sans
+la marque doit supporter de recevoir deux fois le même événement.
 
 **Un handler qui échoue** bloque le flux, abandonne l'événement ou le met de côté pour le relancer
 seul, [selon votre choix](/fr/run/streams#un-handler-qui-echoue).

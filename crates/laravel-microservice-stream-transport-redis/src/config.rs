@@ -1,21 +1,22 @@
 use laravel::config::Section;
 
-// what only the Redis transport has; how it reads comes from the core, through the `Consumer`
+// what only the Redis transport has; how it reads comes from the core, through the `Reader`
 #[derive(Debug, Clone, Section)]
 pub struct RedisStream {
     #[env("EVENT_STREAM_TRANSPORT_REDIS_CONNECTION", default = "shared")]
     pub connection: String,
-    #[env("EVENT_STREAM_TRANSPORT_REDIS_KEY", default = "microservice:events")]
-    pub key: String,
+    #[env("EVENT_STREAM_TRANSPORT_REDIS_PREFIX", default = "stream")]
+    pub prefix: String,
 }
 
 impl RedisStream {
-    // `default` is the documented key; a stream added later reads and writes `microservice:{name}`
+    // the stream itself: `{prefix}:{stream}`
     pub fn key(&self, stream: &str) -> String {
-        if stream == "default" {
-            self.key.clone()
-        } else {
-            format!("microservice:{stream}")
-        }
+        format!("{}:{stream}", self.prefix)
+    }
+
+    // what a service keeps about a stream: `{prefix}:{stream}:{service}:{object}`
+    pub fn service_key(&self, stream: &str, service: &str, object: &str) -> String {
+        format!("{}:{stream}:{service}:{object}", self.prefix)
     }
 }

@@ -5,7 +5,7 @@ use laravel::config::Config;
 use laravel::container::Container;
 use laravel::foundation::ApplicationBuilder;
 use laravel_microservice::rpc::{Call, RpcTransport};
-use laravel_microservice::stream::OnHandleFailure;
+use laravel_microservice::stream::{OnHandleFailure, Stream};
 use laravel_microservice::wait::Backoff;
 use laravel_microservice::{AnswerStore, Microservice, MicroserviceServiceProvider};
 use serde_json::Value;
@@ -51,10 +51,8 @@ fn an_unset_variable_takes_the_documented_default() {
     assert!(!microservice.consumer_single);
     assert_eq!(microservice.consumer_on_failure, OnHandleFailure::Block);
     assert_eq!(microservice.consumer_backoff_times, Backoff::default());
-    assert!(!microservice.consumer_handle_once);
+    assert_eq!(microservice.consumer_driver, "direct");
     assert_eq!(microservice.publisher_driver, "polling");
-    assert_eq!(microservice.failed_driver, "redis");
-    assert_eq!(microservice.failed_connection, "shared");
     assert_eq!(microservice.archive_driver, "file");
 }
 
@@ -65,7 +63,7 @@ fn the_env_chooses_the_event_stream() {
             ("SERVICE_NAME", "analytics"),
             ("EVENT_STREAM_TRANSPORT_DRIVER", "memory"),
             ("EVENT_STREAM_PUBLISHER_DRIVER", "direct"),
-            ("EVENT_STREAM_CONSUMER_HANDLE_ONCE", "true"),
+            ("EVENT_STREAM_CONSUMER_DRIVER", "inbox"),
             ("EVENT_STREAM_CONSUMER_ON_FAILURE", "defer"),
             ("EVENT_STREAM_CONSUMER_BACKOFF_TIMES", "1,5"),
             ("RPC_CACHE_CONNECTION", "memory"),
@@ -75,7 +73,7 @@ fn the_env_chooses_the_event_stream() {
 
     assert_eq!(microservice.transport_driver, "memory");
     assert_eq!(microservice.publisher_driver, "direct");
-    assert!(microservice.consumer_handle_once);
+    assert_eq!(microservice.consumer_driver, "inbox");
     assert_eq!(microservice.consumer_on_failure, OnHandleFailure::Defer);
     assert_eq!(microservice.consumer_backoff_times.wait_after(1), Duration::from_secs(1));
     assert_eq!(microservice.consumer_backoff_times.wait_after(9), Duration::from_secs(5));
@@ -186,17 +184,37 @@ fn notifications_does_not_start_with_an_unreadable_backoff() {
     );
 }
 
+// inbox lives in its own library: forgotten, the service stops rather than receive another way than chosen
 #[tokio::test]
-async fn notifications_does_not_defer_without_the_redis_connection_of_its_notes() {
+async fn a_forgotten_consumer_library_stops_the_service() {
     let error = boot_error([
         ("EVENT_STREAM_TRANSPORT_DRIVER", "memory"),
-        ("EVENT_STREAM_CONSUMER_ON_FAILURE", "defer"),
-        ("EVENT_STREAM_FAILED_CONNECTION", "notes"),
+        ("EVENT_STREAM_CONSUMER_DRIVER", "inbox"),
     ])
     .await;
 
     assert!(
-        error.contains("EVENT_STREAM_FAILED_CONNECTION names `notes`"),
+        error.contains("EVENT_STREAM_CONSUMER_DRIVER is `inbox`, which isn't a registered stream consumer"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn a_stream_declared_with_an_unknown_driver_stops_the_service() {
+    let error = notifications([("EVENT_STREAM_TRANSPORT_DRIVER", "memory")])
+        .with_config(|config: &mut Config, _env: &laravel::config::Env| {
+            config
+                .section_mut::<Microservice>()
+                .stream("shadows", Stream::driver("kafka"));
+        })
+        .create()
+        .boot()
+        .await
+        .expect_err("notifications has no kafka transport")
+        .to_string();
+
+    assert!(
+        error.contains("the `shadows` stream is declared with `kafka`, which isn't a registered stream transport"),
         "{error}"
     );
 }

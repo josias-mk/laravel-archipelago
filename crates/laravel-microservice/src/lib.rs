@@ -14,6 +14,7 @@ pub use foundation::{Interceptors, WithInterceptors};
 #[doc(hidden)]
 pub mod __private {
     pub use inventory;
+    pub use laravel::time::{ExactDuration, ToSpan};
     pub use serde_json;
 
     // a lifetime as Redis' `PX` and `PEXPIRE` take it, by Laravel Rust's rule: at least one millisecond, since

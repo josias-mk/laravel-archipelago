@@ -27,7 +27,7 @@ pub struct PollingPublisher {
 pub enum RelayDriver {
     // the event_stream_publication_relays table, one row per stream
     Database,
-    // one key per service and stream, such as microservice:publication-relay:iam:default
+    // one key per stream and service: stream:{stream}:{service}:relay
     Redis,
 }
 
@@ -49,7 +49,7 @@ impl PollingPublisher {
             RelayDriver::Database => Relays::Database,
             RelayDriver::Redis => Relays::Redis {
                 connection: self.relay_redis_connection.clone(),
-                prefix: format!("microservice:publication-relay:{service}"),
+                service: service.to_owned(),
             },
         }
     }
@@ -59,5 +59,12 @@ impl PollingPublisher {
 #[derive(Debug, Clone)]
 pub(crate) enum Relays {
     Database,
-    Redis { connection: String, prefix: String },
+    Redis { connection: String, service: String },
+}
+
+impl Relays {
+    // the key the stream transport's keys follow: the stream, the service, then what it holds
+    pub(crate) fn key(service: &str, stream: &str) -> String {
+        format!("stream:{stream}:{service}:relay")
+    }
 }

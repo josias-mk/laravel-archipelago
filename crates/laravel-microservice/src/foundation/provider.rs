@@ -6,9 +6,7 @@ use crate::Microservice;
 use crate::rpc::RpcInterceptors;
 use crate::rpc::calls::Calls;
 use crate::rpc::drivers::rpc_drivers;
-use crate::stream::OnHandleFailure;
-use crate::stream::drivers::{has_publisher, has_transport};
-use crate::stream::failures::Failures;
+use crate::stream::drivers::{has_consumer, has_publisher, has_transport};
 use crate::stream::streams::Streams;
 
 pub struct MicroserviceServiceProvider;
@@ -43,22 +41,24 @@ impl ServiceProvider for MicroserviceServiceProvider {
                 microservice.transport_driver
             )));
         }
+        for (name, stream) in microservice.declared_streams() {
+            if !has_transport(config, &stream.driver) {
+                return Err(laravel::Error::msg(format!(
+                    "the `{name}` stream is declared with `{}`, which isn't a registered stream transport",
+                    stream.driver
+                )));
+            }
+        }
         if !has_publisher(config, &microservice.publisher_driver) {
             return Err(laravel::Error::msg(format!(
                 "EVENT_STREAM_PUBLISHER_DRIVER is `{}`, which isn't a registered stream publisher",
                 microservice.publisher_driver
             )));
         }
-        Failures::new(microservice)?;
-        // `defer` notes its failures there: a missing connection would only show at the first failure
-        if microservice.consumer_on_failure == OnHandleFailure::Defer
-            && microservice.failed_driver == "redis"
-            && !config.redis.connections.contains_key(&microservice.failed_connection)
-        {
+        if !has_consumer(config, &microservice.consumer_driver) {
             return Err(laravel::Error::msg(format!(
-                "EVENT_STREAM_CONSUMER_ON_FAILURE is `defer`, but EVENT_STREAM_FAILED_CONNECTION names `{}`, \
-                 which isn't a Redis connection of this service",
-                microservice.failed_connection
+                "EVENT_STREAM_CONSUMER_DRIVER is `{}`, which isn't a registered stream consumer",
+                microservice.consumer_driver
             )));
         }
 

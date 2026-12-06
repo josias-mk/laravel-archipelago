@@ -1,4 +1,4 @@
 mod consume;
-mod failed;
+mod failures;
+mod monitor;
 mod skip;
-mod status;

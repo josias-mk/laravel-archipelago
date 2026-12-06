@@ -32,30 +32,62 @@ pub struct Published {
     pub error: Option<laravel::Error>,
 }
 
+// un événement tiré, que ce processus tient jusqu'à le confirmer ou le rendre
+pub struct Pulled {
+    pub stream: String,
+    // la place que le serveur lui a donnée (Redis : l'identifiant d'entrée)
+    pub position: String,
+    // vide si le serveur l'a perdu pendant qu'il était tenu
+    pub envelope: Option<Envelope>,
+    // rempli quand stream:retry-failures l'a renvoyé : seul ce handler repart
+    pub retry: Option<Failure>,
+}
+
+// encore à ce processus, ou repris par un autre après le délai de reprise
+pub enum Hold {
+    Held,
+    Lost,
+}
+
 pub trait StreamTransport: Send + Sync + 'static {
     async fn publish(&self, envelopes: &[Envelope]) -> Published;
-
-    async fn consume(&self, consumer: &Consumer) -> laravel::Result<()>;
+    async fn pull(&self, reader: &Reader) -> laravel::Result<Vec<Pulled>>;
+    async fn renew(&self, reader: &Reader, pulled: &[Pulled]) -> laravel::Result<Vec<Hold>>;
+    async fn acknowledge(&self, reader: &Reader, pulled: &Pulled) -> laravel::Result<Hold>;
+    async fn release(&self, reader: &Reader, pulled: &Pulled) -> laravel::Result<Hold>;
 }
+```
+
+Le transport ne décide rien : le consumer (`direct`, ou `inbox`) l'appelle, jamais l'inverse.
+
+```
+consumer direct            handler send_welcome        votre transport
+ │── pull(reader) ─────────────────────────────────────►│ les prochains événements, tenus pour ce processus
+ │◄── Ada ──────────────────────────────────────────────│
+ │── send_welcome(Ada) ──►│
+ │── renew(reader, [Ada]) ─────────────────────────────►│ tous les tiers du délai de reprise, pendant le handler
+ │── acknowledge(reader, Ada) ─────────────────────────►│ Ada ne reviendra plus
 ```
 
 | Méthode | Ce qu'elle doit faire |
 |---|---|
-| `publish` | écrire en JSON, sans les transformer, les enveloppes d'un même flux, dans l'ordre, et s'arrêter au premier refus, pour qu'aucun événement ne passe devant un refusé ; rendre la place que le serveur a donnée à chaque envoyé, s'il en donne une (Redis : l'identifiant d'entrée), et l'erreur du refus. Un envoi d'un seul événement est une liste d'un élément. Le pilote Redis envoie toute la liste en un seul échange |
-| `consume` | lire jusqu'à ce que `consumer.stopping()` soit vrai |
+| `publish` | écrire en JSON, sans les transformer, les enveloppes d'un même flux, dans l'ordre, et s'arrêter au premier refus, pour qu'aucun événement ne passe devant un refusé ; rendre la place que le serveur a donnée à chaque envoyé, s'il en donne une, et l'erreur du refus. Le flux est celui de l'enveloppe (`stream`) |
+| `pull` | rendre les prochains événements du flux `reader.stream()` pour ce processus, et ceux que `retry_failure` a renvoyés au service ; d'abord ce que ce processus tient déjà, puis ce qu'un processus mort a laissé depuis `reader.takeover_time()`, puis les nouveaux, au plus `reader.batch_count()`. Sans événement, attendre au plus `reader.wait_time()` puis rendre une liste vide |
+| `renew` | redire au serveur que ce processus tient encore ces événements ; `Lost` pour un événement qu'un autre a repris, sans jamais le lui reprendre |
+| `acknowledge` | confirmer : l'événement ne revient plus ; `Lost` s'il n'était plus à ce processus, sans rien confirmer |
+| `release` | rendre : l'événement revient au prochain `pull` |
 
-`consume` garde une position de lecture par `consumer.name()`, remet chaque enveloppe à
-`consumer.deliver()` et ne l'acquitte que si cet appel réussit. Entre deux essais, il attend par
-`consumer.pause(durée)`, qui s'arrête dès que `stream:consume` doit s'arrêter.
+Chaque processus lit sous `reader.name()`, et chaque service garde sa propre position sous
+`reader.service()`. Une attente du pilote passe par `reader.pause(durée)`, qui s'arrête dès que
+`stream:consume` doit s'arrêter. Un travail de fond du pilote, comme la prolongation d'un verrou,
+s'arrête quand `reader.liveness().is_alive()` devient faux : le processus ne lit plus.
 
 Le pilote se déclare par `laravel_microservice::stream_transport!`, dans sa bibliothèque, et un service
-le choisit avec `EVENT_STREAM_TRANSPORT_DRIVER=nom`. [La fin de cette page](#ou-le-paquet-range-les-pilotes)
-montre comment le paquet le retrouve.
+le choisit avec `EVENT_STREAM_TRANSPORT_DRIVER=nom`, ou pour un flux, par `Stream::driver("nom")`.
+[La fin de cette page](#ou-le-paquet-range-les-pilotes) montre comment le paquet le retrouve.
 
-La conduite après un échec ne demande rien au pilote : `consumer.deliver()` l'applique. Avec `block`,
-il échoue au premier handler en échec, et le pilote laisse l'événement en attente pour le relire. Avec
-`skip` et `defer`, il exécute tous les handlers, note ceux qui ont échoué s'il s'agit de `defer`, puis
-réussit, et le pilote confirme l'événement.
+La conduite après un échec ne demande rien au pilote : le consumer retente le handler, puis, selon sa
+règle, attend, abandonne, ou demande au transport de garder l'échec.
 
 ### Les garanties à tenir
 
@@ -96,27 +128,52 @@ pub struct StreamStatus {
     pub oldest_tries: Option<u64>,
 }
 
+// gardé par le transport jusqu'à sa relance ou son oubli
+pub struct Failure {
+    pub envelope: Envelope,
+    pub handler_name: String,
+    pub last_error: String,
+    pub failure_count: u32,
+    pub first_failed_at: laravel::time::Timestamp,
+    pub last_failed_at: laravel::time::Timestamp,
+}
+
 // dans StreamTransport
+async fn leave(&self, reader: &Reader) -> laravel::Result<()>;
 fn keeps_a_single_reader(&self) -> bool;
-async fn skip_oldest(&self, consumer: &str) -> laravel::Result<Option<Envelope>>;
-async fn skip_until(&self, consumer: &str, until: Position) -> laravel::Result<u64>;
-async fn status(&self, consumer: &str) -> laravel::Result<Option<StreamStatus>>;
+async fn skip_oldest(&self, service: &str, stream: &str) -> laravel::Result<Option<Envelope>>;
+async fn skip_until(&self, service: &str, stream: &str, until: Position) -> laravel::Result<u64>;
+async fn status(&self, service: &str, stream: &str) -> laravel::Result<Option<StreamStatus>>;
+async fn record_failure(&self, service: &str, failure: &Failure) -> laravel::Result<()>;
+async fn failures(&self, service: &str, stream: &str) -> laravel::Result<Vec<Failure>>;
+async fn forget_failure(&self, service: &str, failure: &Failure) -> laravel::Result<bool>;
+async fn retry_failure(&self, service: &str, failure: &Failure) -> laravel::Result<bool>;
+async fn was_handled(&self, service: &str, envelope: &Envelope, handler: &str) -> laravel::Result<bool>;
+async fn record_handled(&self, service: &str, envelope: &Envelope, handler: &str, ttl: Duration) -> laravel::Result<()>;
 ```
 
 | Méthode | Active | Sans elle |
 |---|---|---|
+| `leave` | un arrêt propre de `stream:consume` | ce que le processus tenait attend le délai de reprise |
 | `keeps_a_single_reader` | `EVENT_STREAM_CONSUMER_SINGLE=true` | `stream:consume` refuse de lire |
 | `skip_oldest`, `skip_until` | `stream:skip` | la commande échoue |
-| `status` | `stream:status` | le retard du service s'affiche comme inconnu |
+| `status` | `stream:monitor` | le retard du service s'affiche comme inconnu |
+| `record_failure`, `failures`, `forget_failure`, `retry_failure` | `defer` avec `direct`, et les commandes des échecs | un échec `defer` n'est pas gardé : l'événement revient, comme avec `block` |
+| `was_handled`, `record_handled` | `handle_once` avec `direct` | le handler échoue à chaque livraison |
 
-Un pilote qui répond `true` à `keeps_a_single_reader` lit seul quand `consumer.single()` est
+`record_failure` garde l'échec tel quel, ou, si le même handler a déjà échoué sur le même événement,
+ajoute un à l'échec gardé. `retry_failure` retire l'échec et fait revenir son événement au prochain
+`pull` du service, avec `retry` rempli ; il répond `false` si l'échec n'était plus là, pour que deux
+relances simultanées ne le renvoient qu'une fois. `record_handled` garde la réussite pendant `ttl`.
+
+Un pilote qui répond `true` à `keeps_a_single_reader` lit seul quand `reader.single()` est
 vrai : le pilote Redis prend une clé de verrou, un pilote RabbitMQ prendrait l'option « Single Active
 Consumer » du serveur. En prenant la main, il reprend ce que le service avait en cours avant de lire
-les nouveaux événements. Avec `block`, il attend `consumer.wait_after(échecs)` entre deux essais.
+les nouveaux événements.
 
-Le `Consumer` porte aussi les réglages de lecture communs à tous les pilotes, que chacun applique avec
-les moyens de son serveur : `consumer.wait_time()` (attente d'un nouvel événement),
-`consumer.batch_count()` (événements lus à la fois) et `consumer.takeover_time()` (délai avant de
+Le `Reader` porte aussi les réglages de lecture communs à tous les pilotes, que chacun applique avec
+les moyens de son serveur : `reader.wait_time()` (attente d'un nouvel événement),
+`reader.batch_count()` (événements tirés à la fois) et `reader.takeover_time()` (délai avant de
 reprendre ce qu'un processus arrêté tenait).
 
 `stream:trim`, `stream:export` et `stream:replay` ajoutent chacune la leur, de la même façon.
@@ -275,23 +332,35 @@ pub struct Nats {
 ```
 
 **Les événements.** Chaque service garde sa position dans un consommateur durable qui porte son nom.
-Un seul message est en cours à la fois (`max_ack_pending: 1`) : un message refusé revient avant les
-suivants, et l'ordre du flux tient.
+Un seul message est en cours à la fois (`max_ack_pending: 1`) : un message rendu revient avant les
+suivants, et l'ordre du flux tient. NATS confirme un message par le message lui-même : le pilote garde
+ceux qu'il a tirés jusqu'à leur confirmation. Il ne garde ni échecs ni réussites : avec lui, `defer`
+et `handle_once` demandent le consumer `inbox`.
+
+| Opération | Chez NATS JetStream |
+|---|---|
+| `pull` | `fetch` du consommateur durable du service |
+| `renew` | `ack_with(AckKind::Progress)` |
+| `acknowledge` | `ack` |
+| `release` | `ack_with(AckKind::Nak(None))` |
 
 ```rust
 // laravel-microservice-nats/src/stream.rs
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::Mutex;
 
 use async_nats::jetstream::consumer::{AckPolicy, pull};
 use async_nats::jetstream::message::PublishMessage;
-use async_nats::jetstream::{self, AckKind, stream};
+use async_nats::jetstream::{self, AckKind, Message, stream};
 use futures::StreamExt;
-use laravel_microservice::stream::{Consumer, Envelope, Published, StreamTransport};
+use laravel_microservice::stream::{Envelope, Hold, Published, Pulled, Reader, StreamTransport};
 
 pub struct NatsStream {
     jetstream: jetstream::Context,
     stream: String,
     subject: String,
+    // ce que les processus de l'application tiennent, par numéro dans le flux
+    held: Mutex<HashMap<String, Message>>,
 }
 
 impl NatsStream {
@@ -310,7 +379,12 @@ impl NatsStream {
             jetstream,
             stream: stream.to_owned(),
             subject: subject.to_owned(),
+            held: Mutex::default(),
         })
+    }
+
+    fn take(&self, pulled: &Pulled) -> Option<Message> {
+        self.held.lock().expect("held").remove(&pulled.position)
     }
 }
 
@@ -344,45 +418,78 @@ impl StreamTransport for NatsStream {
         published
     }
 
-    async fn consume(&self, consumer: &Consumer) -> laravel::Result<()> {
+    async fn pull(&self, reader: &Reader) -> laravel::Result<Vec<Pulled>> {
         let stream = self.jetstream.get_stream(&self.stream).await?;
         let durable = stream
             .get_or_create_consumer(
-                consumer.name(),
+                reader.service(),
                 pull::Config {
-                    durable_name: Some(consumer.name().to_owned()),
+                    durable_name: Some(reader.service().to_owned()),
                     ack_policy: AckPolicy::Explicit,
+                    // un message non confirmé revient à un autre processus après le délai de reprise
+                    ack_wait: reader.takeover_time(),
                     max_ack_pending: 1,
                     ..Default::default()
                 },
             )
             .await?;
 
-        while !consumer.stopping() {
-            // attend au plus 5 s un message, puis regarde de nouveau si le service s'arrête
-            let mut batch = durable
-                .fetch()
-                .max_messages(1)
-                .expires(Duration::from_secs(5))
-                .messages()
-                .await?;
-
-            while let Some(message) = batch.next().await {
-                let message = message?;
-                let envelope: Envelope = serde_json::from_slice(&message.payload)?;
-
-                match consumer.deliver(&envelope).await {
-                    Ok(()) => message.ack().await?,
-                    Err(_) => {
-                        message
-                            .ack_with(AckKind::Nak(Some(Duration::from_secs(5))))
-                            .await?
-                    }
-                }
-            }
+        // attend au plus EVENT_STREAM_CONSUMER_WAIT_TIME un message
+        let mut batch = durable
+            .fetch()
+            .max_messages(1)
+            .expires(reader.wait_time())
+            .messages()
+            .await?;
+        let mut pulled = Vec::new();
+        while let Some(message) = batch.next().await {
+            let message = message?;
+            let position = message.info()?.stream_sequence.to_string();
+            let envelope: Envelope = serde_json::from_slice(&message.payload)?;
+            self.held.lock().expect("held").insert(position.clone(), message);
+            pulled.push(Pulled {
+                stream: reader.stream().to_owned(),
+                position,
+                envelope: Some(envelope),
+                retry: None,
+            });
         }
 
-        Ok(())
+        Ok(pulled)
+    }
+
+    async fn renew(&self, _reader: &Reader, pulled: &[Pulled]) -> laravel::Result<Vec<Hold>> {
+        let mut holds = Vec::new();
+        for event in pulled {
+            let message = self.held.lock().expect("held").get(&event.position).cloned();
+            holds.push(match message {
+                Some(message) => {
+                    message.ack_with(AckKind::Progress).await?;
+                    Hold::Held
+                }
+                None => Hold::Lost,
+            });
+        }
+
+        Ok(holds)
+    }
+
+    async fn acknowledge(&self, _reader: &Reader, pulled: &Pulled) -> laravel::Result<Hold> {
+        let Some(message) = self.take(pulled) else {
+            return Ok(Hold::Lost);
+        };
+        message.ack().await?;
+
+        Ok(Hold::Held)
+    }
+
+    async fn release(&self, _reader: &Reader, pulled: &Pulled) -> laravel::Result<Hold> {
+        let Some(message) = self.take(pulled) else {
+            return Ok(Hold::Lost);
+        };
+        message.ack_with(AckKind::Nak(None)).await?;
+
+        Ok(Hold::Held)
     }
 }
 ```
@@ -542,7 +649,7 @@ premier événement : le paquet appelle `make`, garde le transport
 
 `enabled` reçoit la configuration de l'application et dit si elle a le pilote ; le plus simple est
 de regarder si la section de la bibliothèque est là. `make` reçoit le conteneur de l'application et
-rend le pilote. `rpc_transport!` et `stream_publisher!` suivent le même modèle. Un nom sans pilote,
+rend le pilote. `rpc_transport!`, `stream_publisher!` et `stream_consumer!` suivent le même modèle. Un nom sans pilote,
 comme `EVENT_STREAM_TRANSPORT_DRIVER=kafka`, empêche le service de démarrer :
 « EVENT_STREAM_TRANSPORT_DRIVER is `kafka`, which isn't a registered stream transport ».
 
@@ -556,7 +663,7 @@ pub trait Publisher: Send + Sync + 'static {
     // appelé par emit(), dans la transaction de l'appelant s'il y en a une
     async fn emit(&self, envelope: Envelope) -> laravel::Result<()>;
 
-    // pour stream:status : les événements émis pas encore envoyés ; None s'il n'en garde pas
+    // pour stream:monitor : les événements émis pas encore envoyés ; None s'il n'en garde pas
     async fn waiting(&self) -> laravel::Result<Option<u64>> { Ok(None) }
 }
 ```
@@ -572,3 +679,27 @@ transport choisi et rend un `Published`. Un publisher qui envoie plus tard appor
 comme `polling` apporte `stream:publish`, et ses tables par ses propres migrations. Ses réglages
 (pause, attentes entre deux essais) portent son nom : `EVENT_STREAM_PUBLISHER_{NOM}_…`, comme
 `EVENT_STREAM_PUBLISHER_POLLING_SLEEP_TIME`.
+
+### Les consumers
+
+Un consumer décide comment le service reçoit ses événements. Il se déclare par
+`laravel_microservice::stream_consumer!`, et `EVENT_STREAM_CONSUMER_DRIVER=nom` le choisit. Le cœur
+garde `stream:consume` et le nom des commandes des échecs, et les transmet au consumer choisi :
+
+```rust
+pub trait Consumer: Send + Sync + 'static {
+    // stream:consume : tire, traite et confirme jusqu'à l'arrêt
+    async fn consume(&self, reader: &Reader) -> laravel::Result<()>;
+    // stream:list-failures, les plus récents d'abord
+    async fn failed(&self, stream: &str) -> laravel::Result<Vec<Failure>>;
+    // stream:retry-failures : chaque échec revient pour son handler seulement ; false s'il n'était plus là
+    async fn retry(&self, failures: &[Failure]) -> laravel::Result<Vec<bool>>;
+    // stream:forget-failure et stream:flush-failures
+    async fn forget(&self, failures: &[Failure]) -> laravel::Result<u64>;
+}
+```
+
+| Consumer | Fourni par | Ce qu'il fait |
+|---|---|---|
+| `direct` | le cœur, défaut | traite chaque événement dès qu'il le tire, puis le confirme ; ses échecs et ses réussites `handle_once` sont gardés par le transport |
+| `inbox` | `laravel-microservice-stream-consumer-inbox` | écrit l'événement dans sa table à l'arrivée, le confirme, le traite ; la ligne passe à faite dans la transaction du handler |

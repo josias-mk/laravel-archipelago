@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use laravel::container::Inject;
 
-use crate::stream::handlers::deliver;
+use crate::stream::direct;
 use crate::stream::streams::Streams;
 use crate::stream::{Envelope, Event, emit};
 use crate::sync::lock;
@@ -22,7 +22,7 @@ pub fn envelope<E: Event>(event: &E) -> laravel::Result<Envelope> {
 }
 
 pub async fn receive(envelope: &Envelope) -> laravel::Result<()> {
-    deliver(envelope).await
+    direct::receive(envelope).await
 }
 
 pub struct StreamFake {

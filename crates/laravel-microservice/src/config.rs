@@ -1,11 +1,11 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::str::FromStr;
 
 use laravel::config::Section;
 use laravel::time::ExactDuration;
 
-use crate::stream::OnHandleFailure;
+use crate::stream::{OnHandleFailure, Stream};
 use crate::wait::Backoff;
 
 #[derive(Debug, Clone, Section)]
@@ -38,22 +38,48 @@ pub struct Microservice {
     pub consumer_on_failure: OnHandleFailure,
     #[env("EVENT_STREAM_CONSUMER_BACKOFF_TIMES", default = Backoff::default())]
     pub consumer_backoff_times: Backoff,
-    #[env("EVENT_STREAM_CONSUMER_HANDLE_ONCE", default = false)]
-    pub consumer_handle_once: bool,
+    // `direct` comes with the core; `inbox` with laravel-microservice-stream-consumer-inbox
+    #[env("EVENT_STREAM_CONSUMER_DRIVER", default = "direct")]
+    pub consumer_driver: String,
     // `polling`, the default, comes with laravel-microservice-stream-publisher-polling: forgotten, the service
     // doesn't start, rather than lose its events
     #[env("EVENT_STREAM_PUBLISHER_DRIVER", default = "polling")]
     pub publisher_driver: String,
-    #[env("EVENT_STREAM_FAILED_DRIVER", default = "redis")]
-    pub failed_driver: String,
-    #[env("EVENT_STREAM_FAILED_CONNECTION", default = "shared")]
-    pub failed_connection: String,
     #[env("EVENT_STREAM_ARCHIVE_DRIVER", default = "file")]
     pub archive_driver: String,
     handler_crates: BTreeSet<String>,
+    streams: BTreeMap<String, Stream>,
 }
 
 impl Microservice {
+    // a stream besides `default`, or `default` with another driver or other failure options
+    pub fn stream(&mut self, name: impl Into<String>, stream: Stream) -> &mut Self {
+        self.streams.insert(name.into(), stream);
+
+        self
+    }
+
+    pub(crate) fn declared_stream(&self, name: &str) -> Option<&Stream> {
+        self.streams.get(name)
+    }
+
+    pub(crate) fn declared_streams(&self) -> impl Iterator<Item = (&str, &Stream)> {
+        self.streams.iter().map(|(name, stream)| (name.as_str(), stream))
+    }
+
+    // `default` exists without a declaration; any other stream must be declared, by the service that sends on it
+    // as by those that read it
+    pub(crate) fn stream_driver(&self, name: &str) -> laravel::Result<&str> {
+        match self.streams.get(name) {
+            Some(stream) => Ok(&stream.driver),
+            None if name == "default" => Ok(&self.transport_driver),
+            None => Err(laravel::Error::msg(format!(
+                "the `{name}` stream isn't declared: add `microservice.stream(\"{name}\", Stream::driver(…))` to \
+                 src/config/microservice.rs"
+            ))),
+        }
+    }
+
     // a library whose #[stream_handler] functions this service runs, besides those of its own `app` crate
     pub fn discover(&mut self, crate_name: impl Into<String>) -> &mut Self {
         self.handler_crates.insert(crate_name.into());

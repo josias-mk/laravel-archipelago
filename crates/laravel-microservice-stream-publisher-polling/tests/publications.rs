@@ -9,7 +9,7 @@ use laravel::db::{self, col, values};
 use laravel::foundation::ApplicationBuilder;
 use laravel::redis;
 use laravel::testing::prelude::*;
-use laravel_microservice::stream::{Consumer, Envelope, Event, Published, StreamTransport};
+use laravel_microservice::stream::{Envelope, Event, Hold, Published, Pulled, Reader, StreamTransport};
 use laravel_microservice::{Microservice, MicroserviceServiceProvider};
 use laravel_microservice_stream_publisher_polling::PollingPublisherServiceProvider;
 use serde::{Deserialize, Serialize};
@@ -86,8 +86,20 @@ impl StreamTransport for Recording {
         published
     }
 
-    async fn consume(&self, _consumer: &Consumer) -> laravel::Result<()> {
-        Ok(())
+    async fn pull(&self, _reader: &Reader) -> laravel::Result<Vec<Pulled>> {
+        Ok(Vec::new())
+    }
+
+    async fn renew(&self, _reader: &Reader, pulled: &[Pulled]) -> laravel::Result<Vec<Hold>> {
+        Ok(vec![Hold::Held; pulled.len()])
+    }
+
+    async fn acknowledge(&self, _reader: &Reader, _pulled: &Pulled) -> laravel::Result<Hold> {
+        Ok(Hold::Held)
+    }
+
+    async fn release(&self, _reader: &Reader, _pulled: &Pulled) -> laravel::Result<Hold> {
+        Ok(Hold::Held)
     }
 }
 
@@ -151,7 +163,7 @@ fn iam_relaying_in_redis() -> Application {
 fn relay_key(stream: &str) -> String {
     let service = laravel::config().section::<Microservice>().name.clone();
 
-    format!("microservice:publication-relay:{service}:{stream}")
+    format!("stream:{stream}:{service}:relay")
 }
 
 fn iam_impatient() -> Application {

@@ -35,9 +35,10 @@ pub fn event(input: TokenStream) -> TokenStream {
 
 #[proc_macro_attribute]
 pub fn stream_handler(args: TokenStream, input: TokenStream) -> TokenStream {
+    let args = syn::parse_macro_input!(args as stream_handler::Args);
     let function = syn::parse_macro_input!(input as syn::ItemFn);
 
-    stream_handler::expand(args.into(), function)
+    stream_handler::expand(args, function)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

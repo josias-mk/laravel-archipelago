@@ -99,7 +99,7 @@ La passerelle retire toujours l'en-tête `X-Identity` envoyé par le client avan
 
 | Élément | Valeur |
 |---|---|
-| clé du flux | `microservice:events` |
+| clé du flux | `stream:{stream}`, `{stream}` étant le champ `stream` de l'enveloppe |
 | publication | `XADD {clé} * envelope {json}` |
 | lecture | un groupe au nom du programme |
 | création du groupe | à partir de `0` |

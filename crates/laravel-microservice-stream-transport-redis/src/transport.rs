@@ -1,5 +1,6 @@
-use std::sync::Arc;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use laravel::redis::client::aio::MultiplexedConnection;
@@ -9,11 +10,12 @@ use laravel::redis::client::streams::{
     StreamPendingId, StreamRangeReply, StreamReadReply,
 };
 use laravel::redis::{self, Connection};
+use laravel::time::Timestamp;
 use laravel_microservice::__private::redis_milliseconds as millis;
-use laravel_microservice::stream::{Consumer, Envelope, Position, Published, StreamStatus, StreamTransport};
-use laravel_microservice::wait::error_wait;
+use laravel_microservice::stream::{
+    Envelope, Failure, Hold, Liveness, Position, Published, Pulled, Reader, StreamStatus, StreamTransport,
+};
 use tokio::task::JoinHandle;
-use uuid::Uuid;
 
 use crate::config::RedisStream;
 
@@ -23,6 +25,8 @@ const BATCH: usize = 500;
 const BLOCK_SLACK: Duration = Duration::from_secs(5);
 // a reader idle that long with nothing pending is gone, as Watermill's ConsumerTimeout
 const GONE_READER: Duration = Duration::from_secs(600);
+// an entry of the service's retries, which the transport tells apart from an entry of the stream
+const RETRY: &str = "retry:";
 
 const RENEW_LEAD: &str = "
 if redis.call('GET', KEYS[1]) == ARGV[1] then
@@ -48,38 +52,82 @@ for _, envelope in ipairs(ARGV) do
 end
 return {positions, ''}";
 
-// only what this reader still holds: an entry another reader took meanwhile is never taken back
-const RENEW_PENDING: &str = "
-local claim = {'XCLAIM', KEYS[1], ARGV[1], ARGV[2], 0}
-for _, entry in ipairs(redis.call('XPENDING', KEYS[1], ARGV[1], '-', '+', ARGV[3], ARGV[2])) do
-    table.insert(claim, entry[1])
+// 1 for each entry this reader still holds, renewed; 0 for one another reader took meanwhile, never taken back
+const RENEW: &str = "
+local held = {}
+for index = 3, #ARGV do
+    local id = ARGV[index]
+    local pending = redis.call('XPENDING', KEYS[1], ARGV[1], id, id, 1)
+    if pending[1] and pending[1][2] == ARGV[2] then
+        redis.call('XCLAIM', KEYS[1], ARGV[1], ARGV[2], 0, id, 'JUSTID')
+        table.insert(held, 1)
+    else
+        table.insert(held, 0)
+    end
 end
-if #claim == 5 then
+return held";
+
+// acknowledged only while this reader holds it; a retry, read by this service alone, goes from Redis at once
+const ACKNOWLEDGE: &str = "
+local pending = redis.call('XPENDING', KEYS[1], ARGV[1], ARGV[3], ARGV[3], 1)
+if not pending[1] or pending[1][2] ~= ARGV[2] then
     return 0
 end
-table.insert(claim, 'JUSTID')
-redis.call(unpack(claim))
-return #claim - 6";
+redis.call('XACK', KEYS[1], ARGV[1], ARGV[3])
+if ARGV[4] == '1' then
+    redis.call('XDEL', KEYS[1], ARGV[3])
+end
+return 1";
 
-// one Redis stream written by every service, one consumer group per service that reads it
+const HOLDS: &str = "
+local pending = redis.call('XPENDING', KEYS[1], ARGV[1], ARGV[3], ARGV[3], 1)
+if pending[1] and pending[1][2] == ARGV[2] then
+    return 1
+end
+return 0";
+
+// a second failure of the same handler on the same event adds one to the kept one
+const RECORD_FAILURE: &str = "
+if redis.call('EXISTS', KEYS[1]) == 1 then
+    redis.call('HINCRBY', KEYS[1], 'failure_count', 1)
+    redis.call('HSET', KEYS[1], 'envelope', ARGV[2], 'last_error', ARGV[3], 'last_failed_at', ARGV[6])
+else
+    redis.call('HSET', KEYS[1], 'handler_name', ARGV[1], 'envelope', ARGV[2], 'last_error', ARGV[3],
+        'failure_count', ARGV[4], 'first_failed_at', ARGV[5], 'last_failed_at', ARGV[6])
+end
+redis.call('ZADD', KEYS[2], ARGV[7], ARGV[8])
+return 1";
+
+// moved in one step: two `stream:retry-failures` never send the same failure back twice
+const RETRY_FAILURE: &str = "
+local fields = redis.call('HGETALL', KEYS[1])
+redis.call('ZREM', KEYS[2], ARGV[1])
+if #fields == 0 then
+    return 0
+end
+local add = {'XADD', KEYS[3], '*'}
+for _, value in ipairs(fields) do
+    table.insert(add, value)
+end
+redis.call(unpack(add))
+redis.call('DEL', KEYS[1])
+return 1";
+
+// one Redis stream per stream, written by every service; one consumer group per service that reads it, on the
+// stream and on the service's retries
 pub struct RedisStreamTransport {
     config: RedisStream,
-}
-
-// a handler that fails is tried again after EVENT_STREAM_CONSUMER_BACKOFF_TIMES; Redis failing, after a growing wait
-enum Failed {
-    Handler(laravel::Error),
-    Redis(laravel::Error),
+    // what each process of this application keeps between two pulls, by reader name
+    readers: Mutex<HashMap<String, ReaderState>>,
 }
 
 #[derive(Default)]
-struct State {
-    group_ready: bool,
+struct ReaderState {
+    liveness: Option<Liveness>,
+    groups_ready: bool,
     blocking: Option<MultiplexedConnection>,
     // single reader: the service's lead, renewed in the background while held
     lead: Option<Lead>,
-    // several readers: what this reader holds, renewed in the background
-    renewal: Option<Renewal>,
     swept: Option<Instant>,
 }
 
@@ -96,25 +144,84 @@ impl Drop for Renewal {
     }
 }
 
+// the keys a reader reads: its stream, then the retries of its service on that stream
+struct Keys {
+    stream: String,
+    retries: String,
+}
+
 impl RedisStreamTransport {
     pub fn new(config: RedisStream) -> Self {
-        Self { config }
+        Self {
+            config,
+            readers: Mutex::default(),
+        }
     }
 
     fn redis(&self) -> laravel::Result<Connection> {
         redis::connection(&self.config.connection)
     }
 
-    fn lead_key(&self, group: &str) -> String {
-        format!("{}:reader:{group}", self.config.key)
+    fn keys(&self, reader: &Reader) -> Keys {
+        Keys {
+            stream: self.config.key(reader.stream()),
+            retries: self.config.service_key(reader.stream(), reader.service(), "retries"),
+        }
     }
 
-    async fn create_group(&self, redis: &Connection, group: &str) -> laravel::Result<()> {
+    // the key and the entry ID of what was pulled
+    fn entry(&self, reader: &Reader, pulled: &Pulled) -> (String, String, bool) {
+        let keys = self.keys(reader);
+        match pulled.position.strip_prefix(RETRY) {
+            Some(id) => (keys.retries, id.to_owned(), true),
+            None => (keys.stream, pulled.position.clone(), false),
+        }
+    }
+
+    fn lead_key(&self, reader: &Reader) -> String {
+        self.config.service_key(reader.stream(), reader.service(), "reader")
+    }
+
+    fn failures_key(&self, service: &str, stream: &str) -> String {
+        self.config.service_key(stream, service, "failures")
+    }
+
+    fn failure_member(failure: &Failure) -> String {
+        format!("{}:{}", failure.envelope.id, failure.handler_name)
+    }
+
+    fn handled_key(&self, service: &str, envelope: &Envelope, handler: &str) -> String {
+        format!(
+            "{}:{}:{handler}",
+            self.config.service_key(&envelope.stream, service, "consumptions"),
+            envelope.id
+        )
+    }
+
+    // what readers dropped without leaving kept goes with them, their lead first
+    fn take_state(&self, reader: &Reader) -> ReaderState {
+        let mut readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
+        readers.retain(|_, state| state.liveness.as_ref().is_none_or(Liveness::is_alive));
+
+        readers.remove(reader.name()).unwrap_or_else(|| ReaderState {
+            liveness: Some(reader.liveness()),
+            ..ReaderState::default()
+        })
+    }
+
+    fn put_state(&self, reader: &Reader, state: ReaderState) {
+        self.readers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(reader.name().to_owned(), state);
+    }
+
+    async fn create_group(&self, redis: &Connection, key: &str, group: &str) -> laravel::Result<()> {
         // from 0: a service added later still reads what was announced before it
         let created = redis
             .command::<String>("XGROUP")
             .arg("CREATE")
-            .arg(&self.config.key)
+            .arg(key)
             .arg(group)
             .arg("0")
             .arg("MKSTREAM")
@@ -126,59 +233,57 @@ impl RedisStreamTransport {
         }
     }
 
-    // `None` while another process of the service reads
-    async fn next_entries(
-        &self,
-        redis: &Connection,
-        consumer: &Consumer,
-        reader: &str,
-        state: &mut State,
-    ) -> laravel::Result<Option<Vec<StreamId>>> {
-        let group = consumer.name();
-        if !state.group_ready {
-            self.create_group(redis, group).await?;
-            state.group_ready = true;
+    async fn pull_with(&self, reader: &Reader, state: &mut ReaderState) -> laravel::Result<Vec<Pulled>> {
+        let redis = self.redis()?;
+        let keys = self.keys(reader);
+        let group = reader.service();
+        if !state.groups_ready {
+            self.create_group(&redis, &keys.stream, group).await?;
+            self.create_group(&redis, &keys.retries, group).await?;
+            state.groups_ready = true;
         }
 
-        if consumer.single() {
+        if reader.single() {
             if !state.lead.as_ref().is_some_and(|lead| lead.held.load(Ordering::SeqCst)) {
                 state.lead = None;
-                let Some(lead) = self.lead(redis, consumer, reader).await? else {
-                    return Ok(None);
+                let Some(lead) = self.lead(&redis, reader).await? else {
+                    // another process of the service reads: try again within a third of the takeover time
+                    reader.pause(third(reader.takeover_time())).await;
+                    return Ok(Vec::new());
                 };
                 state.lead = Some(lead);
-                self.take_over(redis, group, reader).await?;
+                self.take_over(&redis, &keys.stream, reader).await?;
+                self.take_over(&redis, &keys.retries, reader).await?;
             }
         } else {
-            if state.renewal.is_none() {
-                state.renewal = Some(self.renew_pending(redis.clone(), consumer, reader));
-            }
             if state.swept.is_none_or(|swept| swept.elapsed() >= GONE_READER / 10) {
-                self.sweep(redis, group, reader).await?;
+                self.sweep(&redis, &keys.stream, reader).await?;
+                self.sweep(&redis, &keys.retries, reader).await?;
                 state.swept = Some(Instant::now());
             }
-            let claimed = self.claim(redis, consumer, reader).await?;
+            let mut claimed = self.claim(&redis, &keys.stream, reader).await?;
+            claimed.extend(self.claim(&redis, &keys.retries, reader).await?);
             if !claimed.is_empty() {
-                return Ok(Some(claimed));
+                return Ok(claimed);
             }
         }
 
-        // this reader's unconfirmed entries come back before anything new: `block` retries them first
-        let pending = self.read_pending(redis, consumer, reader).await?;
+        // this reader's unconfirmed entries come back before anything new
+        let pending = self.read(&redis, &keys, reader, "0").await?;
         if !pending.is_empty() {
-            return Ok(Some(pending));
+            return Ok(pending);
         }
 
-        Ok(Some(self.read_new(&mut state.blocking, consumer, reader).await?))
+        self.read_new(&mut state.blocking, &keys, reader).await
     }
 
-    async fn lead(&self, redis: &Connection, consumer: &Consumer, reader: &str) -> laravel::Result<Option<Lead>> {
-        let key = self.lead_key(consumer.name());
-        let takeover_time = consumer.takeover_time();
+    async fn lead(&self, redis: &Connection, reader: &Reader) -> laravel::Result<Option<Lead>> {
+        let key = self.lead_key(reader);
+        let takeover_time = reader.takeover_time();
         let taken: Option<String> = redis
             .command("SET")
             .arg(&key)
-            .arg(reader)
+            .arg(reader.name())
             .arg("NX")
             .arg("PX")
             .arg(millis(takeover_time))
@@ -189,19 +294,25 @@ impl RedisStreamTransport {
 
         let held = Arc::new(AtomicBool::new(true));
         let renewal = {
-            let (redis, held, reader) = (redis.clone(), Arc::clone(&held), reader.to_owned());
+            let (redis, held, name) = (redis.clone(), Arc::clone(&held), reader.name().to_owned());
+            let liveness = reader.liveness();
             Renewal(laravel::task::spawn(async move {
                 loop {
                     tokio::time::sleep(third(takeover_time)).await;
+                    // a process that no longer reads lets the key expire: another takes the lead
+                    if !liveness.is_alive() {
+                        held.store(false, Ordering::SeqCst);
+                        return;
+                    }
                     let renewed = redis
                         .eval::<i64>(RENEW_LEAD)
                         .key(&key)
-                        .arg(reader.as_str())
+                        .arg(name.as_str())
                         .arg(millis(takeover_time))
                         .await;
                     match renewed {
                         Ok(1) => {}
-                        // the key expired and another process leads now: this one stops before its next read
+                        // the key expired and another process leads now: this one stops before its next pull
                         Ok(_) => {
                             held.store(false, Ordering::SeqCst);
                             return;
@@ -220,21 +331,21 @@ impl RedisStreamTransport {
 
     // the only reader by construction: what any process of the service left unconfirmed becomes this
     // reader's, and its pending entries come back oldest first
-    async fn take_over(&self, redis: &Connection, group: &str, reader: &str) -> laravel::Result<()> {
+    async fn take_over(&self, redis: &Connection, key: &str, reader: &Reader) -> laravel::Result<()> {
         let mut start = "-".to_owned();
         loop {
-            let pending = self.pending(redis, group, &start, "+", None).await?;
+            let pending = self.pending(redis, key, reader.service(), &start, "+", None).await?;
             let ids: Vec<&str> = pending
                 .iter()
-                .filter(|entry| entry.consumer != reader)
+                .filter(|entry| entry.consumer != reader.name())
                 .map(|entry| entry.id.as_str())
                 .collect();
             if !ids.is_empty() {
                 let _: Vec<String> = redis
                     .command("XCLAIM")
-                    .arg(&self.config.key)
-                    .arg(group)
-                    .arg(reader)
+                    .arg(key)
+                    .arg(reader.service())
+                    .arg(reader.name())
                     .arg(0)
                     .arg(&ids)
                     .arg("JUSTID")
@@ -247,45 +358,24 @@ impl RedisStreamTransport {
         }
     }
 
-    // several readers: what this one holds stays its own while it lives, however long a handler or a
-    // wait between tries takes
-    fn renew_pending(&self, redis: Connection, consumer: &Consumer, reader: &str) -> Renewal {
-        let every = third(consumer.takeover_time());
-        let (key, group, reader) = (self.config.key.clone(), consumer.name().to_owned(), reader.to_owned());
-
-        Renewal(laravel::task::spawn(async move {
-            loop {
-                tokio::time::sleep(every).await;
-                let renewed = redis
-                    .eval::<i64>(RENEW_PENDING)
-                    .key(&key)
-                    .arg(group.as_str())
-                    .arg(reader.as_str())
-                    .arg(BATCH)
-                    .await;
-                if let Err(error) = renewed {
-                    laravel::report(error);
-                }
-            }
-        }))
-    }
-
     // readers that vanished long ago with nothing pending leave the group
-    async fn sweep(&self, redis: &Connection, group: &str, reader: &str) -> laravel::Result<()> {
+    async fn sweep(&self, redis: &Connection, key: &str, reader: &Reader) -> laravel::Result<()> {
         let readers: StreamInfoConsumersReply = redis
             .command("XINFO")
             .arg("CONSUMERS")
-            .arg(&self.config.key)
-            .arg(group)
+            .arg(key)
+            .arg(reader.service())
             .await?;
         for gone in readers.consumers.iter().filter(|other| {
-            other.name != reader && other.pending == 0 && Duration::from_millis(other.idle as u64) >= GONE_READER
+            other.name != reader.name()
+                && other.pending == 0
+                && Duration::from_millis(other.idle as u64) >= GONE_READER
         }) {
             let _: u64 = redis
                 .command("XGROUP")
                 .arg("DELCONSUMER")
-                .arg(&self.config.key)
-                .arg(group)
+                .arg(key)
+                .arg(reader.service())
                 .arg(&gone.name)
                 .await?;
         }
@@ -294,41 +384,42 @@ impl RedisStreamTransport {
     }
 
     // several readers: what a reader left unconfirmed for EVENT_STREAM_CONSUMER_TAKEOVER_TIME is taken over
-    async fn claim(&self, redis: &Connection, consumer: &Consumer, reader: &str) -> laravel::Result<Vec<StreamId>> {
+    async fn claim(&self, redis: &Connection, key: &str, reader: &Reader) -> laravel::Result<Vec<Pulled>> {
         let reply: StreamAutoClaimReply = redis
             .command("XAUTOCLAIM")
-            .arg(&self.config.key)
-            .arg(consumer.name())
-            .arg(reader)
-            .arg(millis(consumer.takeover_time()))
+            .arg(key)
+            .arg(reader.service())
+            .arg(reader.name())
+            .arg(millis(reader.takeover_time()))
             .arg("0-0")
             .arg("COUNT")
-            .arg(consumer.batch_count())
+            .arg(reader.batch_count())
             .await?;
 
-        Ok(reply.claimed)
+        reply
+            .claimed
+            .into_iter()
+            .map(|entry| pulled(reader, key != self.keys(reader).stream, entry))
+            .collect()
     }
 
     // answered at once: it stays on the shared connection
-    async fn read_pending(
-        &self,
-        redis: &Connection,
-        consumer: &Consumer,
-        reader: &str,
-    ) -> laravel::Result<Vec<StreamId>> {
+    async fn read(&self, redis: &Connection, keys: &Keys, reader: &Reader, from: &str) -> laravel::Result<Vec<Pulled>> {
         let reply: Option<StreamReadReply> = redis
             .command("XREADGROUP")
             .arg("GROUP")
-            .arg(consumer.name())
-            .arg(reader)
+            .arg(reader.service())
+            .arg(reader.name())
             .arg("COUNT")
-            .arg(consumer.batch_count())
+            .arg(reader.batch_count())
             .arg("STREAMS")
-            .arg(&self.config.key)
-            .arg("0")
+            .arg(&keys.stream)
+            .arg(&keys.retries)
+            .arg(from)
+            .arg(from)
             .await?;
 
-        Ok(ids(reply))
+        entries(reader, keys, reply)
     }
 
     // Redis holds the answer until an entry arrives, so the wait runs on a connection of its own, taken out
@@ -336,24 +427,26 @@ impl RedisStreamTransport {
     async fn read_new(
         &self,
         blocking: &mut Option<MultiplexedConnection>,
-        consumer: &Consumer,
-        reader: &str,
-    ) -> laravel::Result<Vec<StreamId>> {
+        keys: &Keys,
+        reader: &Reader,
+    ) -> laravel::Result<Vec<Pulled>> {
         let mut connection = match blocking.take() {
             Some(connection) => connection,
             None => self.redis()?.dedicated().await?,
         };
-        let wait_time = consumer.wait_time();
+        let wait_time = reader.wait_time();
         let mut read = cmd("XREADGROUP");
         read.arg("GROUP")
-            .arg(consumer.name())
-            .arg(reader)
+            .arg(reader.service())
+            .arg(reader.name())
             .arg("COUNT")
-            .arg(consumer.batch_count())
+            .arg(reader.batch_count())
             .arg("BLOCK")
             .arg(millis(wait_time))
             .arg("STREAMS")
-            .arg(&self.config.key)
+            .arg(&keys.stream)
+            .arg(&keys.retries)
+            .arg(">")
             .arg(">");
         let reply = tokio::time::timeout(
             wait_time + BLOCK_SLACK,
@@ -363,30 +456,14 @@ impl RedisStreamTransport {
         .map_err(|_| laravel::Error::msg("Redis didn't answer XREADGROUP in time"))??;
         *blocking = Some(connection);
 
-        Ok(ids(reply))
+        entries(reader, keys, reply)
     }
 
-    // the first failure stops the pass: handling the next entry would apply it ahead of the failed one
-    async fn handle(&self, redis: &Connection, consumer: &Consumer, entries: Vec<StreamId>) -> Result<(), Failed> {
-        for entry in entries {
-            // an entry trimmed while pending comes back without its fields: there's nothing left to handle
-            if let Some(json) = entry.get::<String>("envelope") {
-                let envelope: Envelope = serde_json::from_str(&json).map_err(|error| Failed::Handler(error.into()))?;
-                consumer.deliver(&envelope).await.map_err(Failed::Handler)?;
-            }
-            self.acknowledge(redis, consumer.name(), &[entry.id])
-                .await
-                .map_err(Failed::Redis)?;
-        }
-
-        Ok(())
-    }
-
-    async fn acknowledge(&self, redis: &Connection, group: &str, ids: &[String]) -> laravel::Result<()> {
+    async fn acknowledge_ids(&self, redis: &Connection, key: &str, group: &str, ids: &[String]) -> laravel::Result<()> {
         if ids.is_empty() {
             return Ok(());
         }
-        let _: u64 = redis.command("XACK").arg(&self.config.key).arg(group).arg(ids).await?;
+        let _: u64 = redis.command("XACK").arg(key).arg(group).arg(ids).await?;
 
         Ok(())
     }
@@ -395,6 +472,7 @@ impl RedisStreamTransport {
     async fn pending(
         &self,
         redis: &Connection,
+        key: &str,
         group: &str,
         start: &str,
         end: &str,
@@ -402,7 +480,7 @@ impl RedisStreamTransport {
     ) -> laravel::Result<Vec<StreamPendingId>> {
         let mut command = redis
             .command::<StreamPendingCountReply>("XPENDING")
-            .arg(&self.config.key)
+            .arg(key)
             .arg(group)
             .arg(start)
             .arg(end)
@@ -414,9 +492,13 @@ impl RedisStreamTransport {
         Ok(command.await?.ids)
     }
 
-    async fn group(&self, redis: &Connection, group: &str) -> laravel::Result<Option<(String, u64, Option<u64>)>> {
-        let groups: laravel::Result<StreamInfoGroupsReply> =
-            redis.command("XINFO").arg("GROUPS").arg(&self.config.key).await;
+    async fn group(
+        &self,
+        redis: &Connection,
+        key: &str,
+        group: &str,
+    ) -> laravel::Result<Option<(String, u64, Option<u64>)>> {
+        let groups: laravel::Result<StreamInfoGroupsReply> = redis.command("XINFO").arg("GROUPS").arg(key).await;
         // no stream yet: nobody wrote and nobody read
         let Ok(groups) = groups else {
             return Ok(None);
@@ -429,27 +511,6 @@ impl RedisStreamTransport {
                 info.lag.map(|lag| lag as u64),
             )
         }))
-    }
-
-    async fn leave(&self, redis: &Connection, group: &str, reader: &str, state: State) -> laravel::Result<()> {
-        let State { lead, renewal, .. } = state;
-        drop(renewal);
-        if let Some(lead) = lead {
-            drop(lead);
-            // handed over at once: the next process takes the lead without waiting for the key to expire
-            let _: i64 = redis.eval(RELEASE_LEAD).key(self.lead_key(group)).arg(reader).await?;
-        }
-        if self.pending(redis, group, "-", "+", Some(reader)).await?.is_empty() {
-            let _: u64 = redis
-                .command("XGROUP")
-                .arg("DELCONSUMER")
-                .arg(&self.config.key)
-                .arg(group)
-                .arg(reader)
-                .await?;
-        }
-
-        Ok(())
     }
 }
 
@@ -482,72 +543,119 @@ impl StreamTransport for RedisStreamTransport {
         }
     }
 
-    fn keeps_a_single_reader(&self) -> bool {
-        true
+    async fn pull(&self, reader: &Reader) -> laravel::Result<Vec<Pulled>> {
+        let mut state = self.take_state(reader);
+        let pulled = self.pull_with(reader, &mut state).await;
+        self.put_state(reader, state);
+
+        pulled
     }
 
-    async fn consume(&self, consumer: &Consumer) -> laravel::Result<()> {
+    async fn renew(&self, reader: &Reader, pulled: &[Pulled]) -> laravel::Result<Vec<Hold>> {
         let redis = self.redis()?;
-        let group = consumer.name();
-        // a name for this process only: what it leaves unconfirmed is taken over by name, never shared
-        let reader = format!("{group}:{}", Uuid::new_v4());
-        let takeover_time = consumer.takeover_time();
-        let mut state = State::default();
-        let (mut failures, mut errors) = (0, 0);
+        let mut by_key: HashMap<String, Vec<(usize, String)>> = HashMap::new();
+        for (index, event) in pulled.iter().enumerate() {
+            let (key, id, _) = self.entry(reader, event);
+            by_key.entry(key).or_default().push((index, id));
+        }
 
-        while !consumer.stopping() {
-            let entries = match self.next_entries(&redis, consumer, &reader, &mut state).await {
-                Ok(Some(entries)) => {
-                    errors = 0;
-                    entries
-                }
-                // another process of the service leads: try again within a third of the takeover time
-                Ok(None) => {
-                    consumer.pause(third(takeover_time)).await;
-                    continue;
-                }
-                Err(error) => {
-                    laravel::report(error);
-                    errors += 1;
-                    consumer.pause(error_wait(errors)).await;
-                    continue;
-                }
-            };
-
-            match self.handle(&redis, consumer, entries).await {
-                Ok(()) => failures = 0,
-                Err(Failed::Handler(error)) => {
-                    laravel::report(error);
-                    failures += 1;
-                    consumer.pause(consumer.wait_after(failures)).await;
-                }
-                Err(Failed::Redis(error)) => {
-                    laravel::report(error);
-                    errors += 1;
-                    consumer.pause(error_wait(errors)).await;
-                }
+        let mut holds = vec![Hold::Lost; pulled.len()];
+        for (key, entries) in by_key {
+            let mut script = redis
+                .eval::<Vec<i64>>(RENEW)
+                .key(&key)
+                .arg(reader.service())
+                .arg(reader.name());
+            for (_, id) in &entries {
+                script = script.arg(id.as_str());
+            }
+            for ((index, _), held) in entries.iter().zip(script.await?) {
+                holds[*index] = if held == 1 { Hold::Held } else { Hold::Lost };
             }
         }
 
-        if let Err(error) = self.leave(&redis, group, &reader, state).await {
-            laravel::report(error);
+        Ok(holds)
+    }
+
+    async fn acknowledge(&self, reader: &Reader, pulled: &Pulled) -> laravel::Result<Hold> {
+        let (key, id, retry) = self.entry(reader, pulled);
+        let held: i64 = self
+            .redis()?
+            .eval(ACKNOWLEDGE)
+            .key(&key)
+            .arg(reader.service())
+            .arg(reader.name())
+            .arg(id.as_str())
+            .arg(if retry { "1" } else { "0" })
+            .await?;
+
+        Ok(if held == 1 { Hold::Held } else { Hold::Lost })
+    }
+
+    // the entry stays this reader's, and its next pull reads its unconfirmed entries first
+    async fn release(&self, reader: &Reader, pulled: &Pulled) -> laravel::Result<Hold> {
+        let (key, id, _) = self.entry(reader, pulled);
+        let held: i64 = self
+            .redis()?
+            .eval(HOLDS)
+            .key(&key)
+            .arg(reader.service())
+            .arg(reader.name())
+            .arg(id.as_str())
+            .await?;
+
+        Ok(if held == 1 { Hold::Held } else { Hold::Lost })
+    }
+
+    async fn leave(&self, reader: &Reader) -> laravel::Result<()> {
+        let ReaderState { lead, .. } = self.take_state(reader);
+        let redis = self.redis()?;
+        if let Some(lead) = lead {
+            drop(lead);
+            // handed over at once: the next process takes the lead without waiting for the key to expire
+            let _: i64 = redis
+                .eval(RELEASE_LEAD)
+                .key(self.lead_key(reader))
+                .arg(reader.name())
+                .await?;
+        }
+        let keys = self.keys(reader);
+        for key in [&keys.stream, &keys.retries] {
+            if self
+                .pending(&redis, key, reader.service(), "-", "+", Some(reader.name()))
+                .await?
+                .is_empty()
+            {
+                let _: u64 = redis
+                    .command("XGROUP")
+                    .arg("DELCONSUMER")
+                    .arg(key)
+                    .arg(reader.service())
+                    .arg(reader.name())
+                    .await?;
+            }
         }
 
         Ok(())
     }
 
-    async fn skip_oldest(&self, consumer: &str) -> laravel::Result<Option<Envelope>> {
+    fn keeps_a_single_reader(&self) -> bool {
+        true
+    }
+
+    async fn skip_oldest(&self, service: &str, stream: &str) -> laravel::Result<Option<Envelope>> {
         let redis = self.redis()?;
-        let Some(oldest) = self.pending(&redis, consumer, "-", "+", None).await?.into_iter().next() else {
+        let key = self.config.key(stream);
+        let Some(oldest) = self
+            .pending(&redis, &key, service, "-", "+", None)
+            .await?
+            .into_iter()
+            .next()
+        else {
             return Ok(None);
         };
-        let entries: StreamRangeReply = redis
-            .command("XRANGE")
-            .arg(&self.config.key)
-            .arg(&oldest.id)
-            .arg(&oldest.id)
-            .await?;
-        self.acknowledge(&redis, consumer, std::slice::from_ref(&oldest.id))
+        let entries: StreamRangeReply = redis.command("XRANGE").arg(&key).arg(&oldest.id).arg(&oldest.id).await?;
+        self.acknowledge_ids(&redis, &key, service, std::slice::from_ref(&oldest.id))
             .await?;
 
         entries
@@ -560,8 +668,9 @@ impl StreamTransport for RedisStreamTransport {
     }
 
     // the group's position never goes back, which would hand over again what was handled
-    async fn skip_until(&self, consumer: &str, until: Position) -> laravel::Result<u64> {
+    async fn skip_until(&self, service: &str, stream: &str, until: Position) -> laravel::Result<u64> {
         let redis = self.redis()?;
+        let key = self.config.key(stream);
         let end = match until {
             Position::Entry(id) if is_entry(&id) => id,
             Position::Entry(other) => {
@@ -578,19 +687,19 @@ impl StreamTransport for RedisStreamTransport {
         let mut skipped = 0;
         loop {
             let ids: Vec<String> = self
-                .pending(&redis, consumer, "-", &end, None)
+                .pending(&redis, &key, service, "-", &end, None)
                 .await?
                 .into_iter()
                 .map(|pending| pending.id)
                 .collect();
-            self.acknowledge(&redis, consumer, &ids).await?;
+            self.acknowledge_ids(&redis, &key, service, &ids).await?;
             skipped += ids.len() as u64;
             if ids.len() < BATCH {
                 break;
             }
         }
 
-        let Some((delivered, _, _)) = self.group(&redis, consumer).await? else {
+        let Some((delivered, _, _)) = self.group(&redis, &key, service).await? else {
             return Ok(skipped);
         };
         if entry(&delivered) >= entry(&end) {
@@ -600,7 +709,7 @@ impl StreamTransport for RedisStreamTransport {
         loop {
             let entries: StreamRangeReply = redis
                 .command("XRANGE")
-                .arg(&self.config.key)
+                .arg(&key)
                 .arg(&from)
                 .arg(&end)
                 .arg("COUNT")
@@ -612,23 +721,22 @@ impl StreamTransport for RedisStreamTransport {
                 _ => break,
             }
         }
-        let _: String = redis
-            .command("XGROUP")
-            .arg("SETID")
-            .arg(&self.config.key)
-            .arg(consumer)
-            .arg(&end)
-            .await?;
+        let _: String = redis.command("XGROUP").arg("SETID").arg(&key).arg(service).arg(&end).await?;
 
         Ok(skipped)
     }
 
-    async fn status(&self, consumer: &str) -> laravel::Result<Option<StreamStatus>> {
+    async fn status(&self, service: &str, stream: &str) -> laravel::Result<Option<StreamStatus>> {
         let redis = self.redis()?;
-        let Some((_, pending, lag)) = self.group(&redis, consumer).await? else {
+        let key = self.config.key(stream);
+        let Some((_, pending, lag)) = self.group(&redis, &key, service).await? else {
             return Ok(None);
         };
-        let oldest = self.pending(&redis, consumer, "-", "+", None).await?.into_iter().next();
+        let oldest = self
+            .pending(&redis, &key, service, "-", "+", None)
+            .await?
+            .into_iter()
+            .next();
 
         Ok(Some(StreamStatus {
             lag,
@@ -636,13 +744,156 @@ impl StreamTransport for RedisStreamTransport {
             oldest_tries: oldest.map(|oldest| oldest.times_delivered as u64),
         }))
     }
+
+    async fn record_failure(&self, service: &str, failure: &Failure) -> laravel::Result<()> {
+        let index = self.failures_key(service, &failure.envelope.stream);
+        let member = Self::failure_member(failure);
+        let _: i64 = self
+            .redis()?
+            .eval(RECORD_FAILURE)
+            .key(format!("{index}:{member}"))
+            .key(&index)
+            .arg(failure.handler_name.as_str())
+            .arg(serde_json::to_string(&failure.envelope)?)
+            .arg(failure.last_error.as_str())
+            .arg(failure.failure_count)
+            .arg(failure.first_failed_at.to_string())
+            .arg(failure.last_failed_at.to_string())
+            .arg(failure.last_failed_at.as_millisecond())
+            .arg(member.as_str())
+            .await?;
+
+        Ok(())
+    }
+
+    async fn failures(&self, service: &str, stream: &str) -> laravel::Result<Vec<Failure>> {
+        let redis = self.redis()?;
+        let index = self.failures_key(service, stream);
+        let members: Vec<String> = redis.command("ZREVRANGE").arg(&index).arg(0).arg(-1).await?;
+        let mut failures = Vec::new();
+        for member in members {
+            let fields: HashMap<String, String> = redis.command("HGETALL").arg(format!("{index}:{member}")).await?;
+            if let Some(failure) = failure(fields)? {
+                failures.push(failure);
+            }
+        }
+
+        Ok(failures)
+    }
+
+    async fn forget_failure(&self, service: &str, failure: &Failure) -> laravel::Result<bool> {
+        let redis = self.redis()?;
+        let index = self.failures_key(service, &failure.envelope.stream);
+        let member = Self::failure_member(failure);
+        let _: u64 = redis.command("DEL").arg(format!("{index}:{member}")).await?;
+        let removed: u64 = redis.command("ZREM").arg(&index).arg(&member).await?;
+
+        Ok(removed > 0)
+    }
+
+    async fn retry_failure(&self, service: &str, failure: &Failure) -> laravel::Result<bool> {
+        let index = self.failures_key(service, &failure.envelope.stream);
+        let member = Self::failure_member(failure);
+        let moved: i64 = self
+            .redis()?
+            .eval(RETRY_FAILURE)
+            .key(format!("{index}:{member}"))
+            .key(&index)
+            .key(self.config.service_key(&failure.envelope.stream, service, "retries"))
+            .arg(member.as_str())
+            .await?;
+
+        Ok(moved == 1)
+    }
+
+    async fn was_handled(&self, service: &str, envelope: &Envelope, handler: &str) -> laravel::Result<bool> {
+        let exists: u64 = self
+            .redis()?
+            .command("EXISTS")
+            .arg(self.handled_key(service, envelope, handler))
+            .await?;
+
+        Ok(exists == 1)
+    }
+
+    async fn record_handled(
+        &self,
+        service: &str,
+        envelope: &Envelope,
+        handler: &str,
+        ttl: Duration,
+    ) -> laravel::Result<()> {
+        let _: String = self
+            .redis()?
+            .command("SET")
+            .arg(self.handled_key(service, envelope, handler))
+            .arg(1)
+            .arg("PX")
+            .arg(millis(ttl))
+            .await?;
+
+        Ok(())
+    }
 }
 
-fn ids(reply: Option<StreamReadReply>) -> Vec<StreamId> {
-    reply
-        .and_then(|reply| reply.keys.into_iter().next())
-        .map(|key| key.ids)
-        .unwrap_or_default()
+fn entries(reader: &Reader, keys: &Keys, reply: Option<StreamReadReply>) -> laravel::Result<Vec<Pulled>> {
+    let mut pulled = Vec::new();
+    for key in reply.map(|reply| reply.keys).unwrap_or_default() {
+        let retry = key.key == keys.retries;
+        for entry in key.ids {
+            pulled.push(self::pulled(reader, retry, entry)?);
+        }
+    }
+    // the stream's events first, in order, then the retries
+    pulled.sort_by_key(|event| event.retry.is_some());
+
+    Ok(pulled)
+}
+
+// an entry trimmed while pending comes back without its fields: there's nothing left to handle
+fn pulled(reader: &Reader, retry: bool, entry: StreamId) -> laravel::Result<Pulled> {
+    if retry {
+        let fields: HashMap<String, String> = entry
+            .map
+            .keys()
+            .filter_map(|field| entry.get::<String>(field).map(|value| (field.clone(), value)))
+            .collect();
+        let failure = failure(fields)?;
+
+        return Ok(Pulled {
+            stream: reader.stream().to_owned(),
+            position: format!("{RETRY}{}", entry.id),
+            envelope: failure.as_ref().map(|failure| failure.envelope.clone()),
+            retry: failure,
+        });
+    }
+
+    Ok(Pulled {
+        stream: reader.stream().to_owned(),
+        envelope: entry
+            .get::<String>("envelope")
+            .map(|json| serde_json::from_str(&json))
+            .transpose()?,
+        position: entry.id,
+        retry: None,
+    })
+}
+
+fn failure(mut fields: HashMap<String, String>) -> laravel::Result<Option<Failure>> {
+    let Some(envelope) = fields.remove("envelope") else {
+        return Ok(None);
+    };
+    let mut take = |field: &str| fields.remove(field).unwrap_or_default();
+    let date = |value: String| value.parse::<Timestamp>().unwrap_or_default();
+
+    Ok(Some(Failure {
+        handler_name: take("handler_name"),
+        last_error: take("last_error"),
+        failure_count: take("failure_count").parse().unwrap_or(0),
+        first_failed_at: date(take("first_failed_at")),
+        last_failed_at: date(take("last_failed_at")),
+        envelope: serde_json::from_str(&envelope)?,
+    }))
 }
 
 // renewals come at a third of the takeover time, never closer than 100 ms, even with a takeover time of zero

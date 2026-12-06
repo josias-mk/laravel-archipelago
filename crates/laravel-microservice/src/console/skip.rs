@@ -12,21 +12,26 @@ pub async fn stream_skip(
     /// A date such as "2026-12-02 12:00", or an entry of the stream such as 1733130000000-0.
     #[arg(long)]
     until: Option<String>,
+    /// The stream, `default` when left out.
+    #[arg(long)]
+    stream: Option<String>,
     microservice: Section<Microservice>,
     console: &mut Console,
 ) -> laravel::Result<()> {
-    let streams = laravel::resolve::<Streams>().await?;
-    let transport = streams.transport().await?;
+    let stream = stream.unwrap_or_else(|| "default".to_owned());
+    let transport = laravel::resolve::<Streams>().await?.transport(&stream).await?;
 
     let Some(until) = until else {
-        match transport.skip_oldest(&microservice.name).await? {
+        match transport.skip_oldest(&microservice.name, &stream).await? {
             Some(envelope) => console.success(format!("{} ({}) skipped.", envelope.name, envelope.id)),
             None => console.info(format!("{} isn't stuck on any event.", microservice.name)),
         }
         return Ok(());
     };
 
-    let skipped = transport.skip_until(&microservice.name, position(&until)?).await?;
+    let skipped = transport
+        .skip_until(&microservice.name, &stream, position(&until)?)
+        .await?;
     console.success(format!("{skipped} events skipped."));
 
     Ok(())

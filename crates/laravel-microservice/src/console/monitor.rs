@@ -4,18 +4,30 @@ use laravel::console::{Console, command};
 use crate::Microservice;
 use crate::stream::streams::Streams;
 
-/// Show how far behind this service is, and how many of its events failed.
-#[command("stream:status")]
-pub async fn stream_status(microservice: Section<Microservice>, console: &mut Console) -> laravel::Result<()> {
+/// Show how far behind this service is on a stream, and how many of its events failed.
+#[command("stream:monitor")]
+pub async fn stream_monitor(
+    /// The stream, `default` when left out.
+    #[arg(long)]
+    stream: Option<String>,
+    microservice: Section<Microservice>,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    let stream = stream.unwrap_or_else(|| "default".to_owned());
     let streams = laravel::resolve::<Streams>().await?;
-    let status = streams.transport().await?.status(&microservice.name).await?;
-    let failed = streams.failures()?.count().await?;
+    let status = streams
+        .transport(&stream)
+        .await?
+        .status(&microservice.name, &stream)
+        .await?;
+    let failed = streams.consumer().await?.failed(&stream).await?.len();
     let unsent = streams.publisher().await?.waiting().await?;
     let unknown = || "unknown".to_owned();
 
     console.table(
         [
             "Service",
+            "Stream",
             "Not yet read",
             "Being handled",
             "Tries of the oldest",
@@ -24,6 +36,7 @@ pub async fn stream_status(microservice: Section<Microservice>, console: &mut Co
         ],
         [[
             microservice.name.clone(),
+            stream,
             status
                 .and_then(|status| status.lag)
                 .map_or_else(unknown, |lag| lag.to_string()),
