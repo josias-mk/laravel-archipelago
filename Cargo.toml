@@ -7,6 +7,10 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
+repository = "https://github.com/josias-mk/laravel-archipelago"
+readme = "README.md"
+keywords = ["laravel", "microservices", "events", "rpc", "outbox"]
+categories = ["web-programming", "network-programming"]
 
 [workspace.dependencies]
 laravel-archipelago = { path = "crates/laravel-archipelago", version = "=0.1.0" }
