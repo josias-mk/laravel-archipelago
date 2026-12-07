@@ -184,12 +184,15 @@ impl StreamTransport for Memory {
     async fn read(&self, stream: &str, range: &Range) -> laravel::Result<Vec<Pulled>> {
         let state = lock(&self.state);
         let count = if range.count == 0 { usize::MAX } else { range.count as usize };
+        // one application reads the stream: what it acknowledged, up to its first event still waiting
+        let confirmed = state.streams.get(stream).into_iter().flatten().take_while(|kept| kept.acknowledged).count();
 
         Ok(state
             .streams
             .get(stream)
             .into_iter()
             .flatten()
+            .take(if range.acknowledged { confirmed } else { usize::MAX })
             .filter(|kept| within(kept, range))
             .take(count)
             .map(|kept| Pulled {
@@ -201,27 +204,14 @@ impl StreamTransport for Memory {
             .collect())
     }
 
-    // one application reads the stream: what it acknowledged, up to its first event still waiting
-    async fn confirmed_until(&self, stream: &str) -> laravel::Result<Option<String>> {
-        let state = lock(&self.state);
-
-        Ok(state
-            .streams
-            .get(stream)
-            .into_iter()
-            .flatten()
-            .take_while(|kept| kept.acknowledged)
-            .last()
-            .map(|kept| kept.position.to_string()))
-    }
-
-    async fn trim(&self, stream: &str) -> laravel::Result<u64> {
+    async fn trim(&self, stream: &str, until: &Position) -> laravel::Result<u64> {
         let mut state = lock(&self.state);
         let Some(events) = state.streams.get_mut(stream) else {
             return Ok(0);
         };
+        let asked = Range { until: Some(until.clone()), ..Range::default() };
         let mut trimmed = 0;
-        while events.front().is_some_and(|kept| kept.acknowledged) {
+        while events.front().is_some_and(|kept| kept.acknowledged && within(kept, &asked)) {
             events.pop_front();
             trimmed += 1;
         }

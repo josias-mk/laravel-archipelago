@@ -46,9 +46,7 @@ pub trait AnyStreamTransport: Send + Sync {
 
     fn read<'a>(&'a self, stream: &'a str, range: &'a Range) -> BoxFuture<'a, laravel::Result<Vec<Pulled>>>;
 
-    fn confirmed_until<'a>(&'a self, stream: &'a str) -> BoxFuture<'a, laravel::Result<Option<String>>>;
-
-    fn trim<'a>(&'a self, stream: &'a str) -> BoxFuture<'a, laravel::Result<u64>>;
+    fn trim<'a>(&'a self, stream: &'a str, until: &'a Position) -> BoxFuture<'a, laravel::Result<u64>>;
 
     fn record_failure<'a>(&'a self, service: &'a str, failure: &'a Failure) -> BoxFuture<'a, laravel::Result<()>>;
 
@@ -128,12 +126,8 @@ impl<T: StreamTransport> AnyStreamTransport for T {
         Box::pin(StreamTransport::read(self, stream, range))
     }
 
-    fn confirmed_until<'a>(&'a self, stream: &'a str) -> BoxFuture<'a, laravel::Result<Option<String>>> {
-        Box::pin(StreamTransport::confirmed_until(self, stream))
-    }
-
-    fn trim<'a>(&'a self, stream: &'a str) -> BoxFuture<'a, laravel::Result<u64>> {
-        Box::pin(StreamTransport::trim(self, stream))
+    fn trim<'a>(&'a self, stream: &'a str, until: &'a Position) -> BoxFuture<'a, laravel::Result<u64>> {
+        Box::pin(StreamTransport::trim(self, stream, until))
     }
 
     fn record_failure<'a>(&'a self, service: &'a str, failure: &'a Failure) -> BoxFuture<'a, laravel::Result<()>> {

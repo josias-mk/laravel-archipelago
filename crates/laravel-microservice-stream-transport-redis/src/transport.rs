@@ -162,6 +162,33 @@ impl RedisStreamTransport {
         redis::connection(&self.config.connection)
     }
 
+    // for `read` with `acknowledged` and for `trim`: the least of every group, what it read or just before the
+    // oldest event it still holds; `None` when nothing is
+    async fn confirmed_until(&self, stream: &str) -> laravel::Result<Option<String>> {
+        let redis = self.redis()?;
+        let key = self.config.key(stream);
+        let groups: laravel::Result<StreamInfoGroupsReply> = redis.command("XINFO").arg("GROUPS").arg(&key).await;
+        let Ok(groups) = groups else {
+            return Ok(None);
+        };
+        let mut confirmed: Option<(u64, u64)> = None;
+        for group in groups.groups {
+            let oldest = self.pending(&redis, &key, &group.name, "-", "+", None).await?.into_iter().next();
+            let until = match oldest {
+                Some(oldest) => before(entry(&oldest.id)),
+                None => Some(entry(&group.last_delivered_id)),
+            };
+            let Some(until) = until else {
+                return Ok(None);
+            };
+            confirmed = Some(confirmed.map_or(until, |confirmed| confirmed.min(until)));
+        }
+
+        Ok(confirmed
+            .filter(|until| *until != (0, 0))
+            .map(|(ms, seq)| format!("{ms}-{seq}")))
+    }
+
     fn keys(&self, reader: &Reader) -> Keys {
         Keys {
             stream: self.config.key(reader.stream()),
@@ -751,12 +778,18 @@ impl StreamTransport for RedisStreamTransport {
             (None, Some(since)) => bound(since, false)?,
             (None, None) => "-".to_owned(),
         };
-        let end = range
-            .until
-            .as_ref()
-            .map(|until| bound(until, true))
-            .transpose()?
-            .unwrap_or_else(|| "+".to_owned());
+        let mut end = range.until.as_ref().map(|until| bound(until, true)).transpose()?;
+        if range.acknowledged {
+            let Some(confirmed) = self.confirmed_until(stream).await? else {
+                return Ok(Vec::new());
+            };
+            // the older of the two bounds
+            end = Some(match end {
+                Some(end) if entry(&end) < entry(&confirmed) => end,
+                _ => confirmed,
+            });
+        }
+        let end = end.unwrap_or_else(|| "+".to_owned());
         let mut command = self
             .redis()?
             .command::<StreamRangeReply>("XRANGE")
@@ -785,38 +818,13 @@ impl StreamTransport for RedisStreamTransport {
             .collect()
     }
 
-    // the least of every group: what it read, or just before the oldest event it still holds
-    async fn confirmed_until(&self, stream: &str) -> laravel::Result<Option<String>> {
-        let redis = self.redis()?;
-        let key = self.config.key(stream);
-        let groups: laravel::Result<StreamInfoGroupsReply> = redis.command("XINFO").arg("GROUPS").arg(&key).await;
-        let Ok(groups) = groups else {
-            return Ok(None);
-        };
-        let mut confirmed: Option<(u64, u64)> = None;
-        for group in groups.groups {
-            let oldest = self.pending(&redis, &key, &group.name, "-", "+", None).await?.into_iter().next();
-            let until = match oldest {
-                Some(oldest) => before(entry(&oldest.id)),
-                None => Some(entry(&group.last_delivered_id)),
-            };
-            let Some(until) = until else {
-                return Ok(None);
-            };
-            confirmed = Some(confirmed.map_or(until, |confirmed| confirmed.min(until)));
-        }
-
-        Ok(confirmed
-            .filter(|until| *until != (0, 0))
-            .map(|(ms, seq)| format!("{ms}-{seq}")))
-    }
-
-    async fn trim(&self, stream: &str) -> laravel::Result<u64> {
+    async fn trim(&self, stream: &str, until: &Position) -> laravel::Result<u64> {
         let Some(confirmed) = self.confirmed_until(stream).await? else {
             return Ok(0);
         };
-        // MINID keeps the entries from this one on: the one right after what every group confirmed
-        let (ms, seq) = match entry(&confirmed) {
+        let last = entry(&confirmed).min(entry(&bound(until, true)?));
+        // MINID keeps the entries from this one on: the one right after `last`
+        let (ms, seq) = match last {
             (ms, u64::MAX) => (ms + 1, 0),
             (ms, seq) => (ms, seq + 1),
         };

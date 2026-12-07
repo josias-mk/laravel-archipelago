@@ -58,9 +58,11 @@ sous ce nom chaque événement qu'il lui donne, jusqu'à sa confirmation.
 | `record_failure` | `HSET` de la fiche, `ZADD` dans l'index |
 | `retry_failure` | fiche copiée dans les relances par `XADD`, puis effacée, en un seul script |
 | `was_handled`, `record_handled` | `EXISTS`, `SET … PX` |
-| `read` | `XRANGE`, sans rien prendre |
-| `confirmed_until` | pour chaque groupe, sa dernière position lue, ou l'entrée juste avant son plus vieil événement en attente ; la plus petite des deux |
-| `trim` | `XTRIM … MINID`, juste après `confirmed_until` |
+| `read` | `XRANGE`, sans rien prendre ; avec `acknowledged`, jusqu'à la limite confirmée au plus |
+| `trim` | `XTRIM … MINID`, juste après la plus ancienne de `until` et de la limite confirmée |
+
+La limite confirmée est, pour chaque groupe, sa dernière position lue, ou l'entrée juste avant son
+plus vieil événement en attente ; la plus petite parmi tous les groupes du flux.
 
 L'attente des nouveaux événements bloque la connexion qui la porte : le pilote la fait sur une
 connexion à part, comme le demande la doc Redis de Laravel Rust, pour ne pas retenir les autres

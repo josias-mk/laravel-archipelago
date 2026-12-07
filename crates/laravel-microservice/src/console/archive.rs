@@ -64,24 +64,25 @@ impl Filter {
     }
 }
 
-// the stream's slice, read page after page, oldest first
+// the stream's slice, read page after page, oldest first, and the last position read
 async fn slice(
     transport: &Arc<dyn AnyStreamTransport>,
     stream: &str,
     filter: &Filter,
-    until: Option<Position>,
-) -> laravel::Result<Vec<Envelope>> {
+    acknowledged: bool,
+) -> laravel::Result<(Vec<Envelope>, Option<String>)> {
     let mut range = Range {
         after: None,
         since: filter.since.clone(),
-        until: until.or_else(|| filter.until.clone()),
+        until: filter.until.clone(),
+        acknowledged,
         count: PAGE,
     };
     let mut envelopes = Vec::new();
     loop {
         let page = transport.read(stream, &range).await?;
         let Some(last) = page.last() else {
-            return Ok(envelopes);
+            return Ok((envelopes, range.after));
         };
         range.after = Some(last.position.clone());
         let full = page.len() == PAGE as usize;
@@ -91,9 +92,25 @@ async fn slice(
                 .filter(|envelope| filter.keeps(envelope)),
         );
         if !full {
-            return Ok(envelopes);
+            return Ok((envelopes, range.after));
         }
     }
+}
+
+// `--services`: those that never read the stream yet
+async fn unread(
+    transport: &Arc<dyn AnyStreamTransport>,
+    stream: &str,
+    services: &[String],
+) -> laravel::Result<Vec<String>> {
+    let mut unread = Vec::new();
+    for service in services {
+        if transport.status(service, stream).await?.is_none() {
+            unread.push(service.clone());
+        }
+    }
+
+    Ok(unread)
 }
 
 fn disk(microservice: &Microservice) -> laravel::Result<Disk> {
@@ -128,7 +145,7 @@ pub async fn stream_replay(
     let service = microservice.name.as_str();
     let (mut replayed, mut failed) = (0, 0);
 
-    for envelope in slice(&transport, &stream, &filter, None).await? {
+    for envelope in slice(&transport, &stream, &filter, false).await?.0 {
         for handler in handling::handlers(&envelope) {
             let options = handler.options(&envelope);
             // a handler marked handle_once skips what it already did
@@ -154,19 +171,35 @@ pub async fn stream_replay(
     Ok(u8::from(failed > 0))
 }
 
-/// Remove from the stream what every service reading it acknowledged.
+/// Remove from the stream what every service reading it acknowledged, up to `--until` when given.
 #[command("stream:trim")]
 pub async fn stream_trim(
     /// The stream, `default` when left out.
     #[arg(long)]
     stream: Option<String>,
+    /// Up to this date, or this entry of the stream.
+    #[arg(long)]
+    until: Option<String>,
+    /// The services that read the stream, such as `analytics,notifications`: nothing goes while one never read it.
+    #[arg(long, value_delimiter = ',')]
+    services: Vec<String>,
     console: &mut Console,
-) -> laravel::Result<()> {
+) -> laravel::Result<u8> {
     let stream = stream.unwrap_or_else(|| "default".to_owned());
-    let trimmed = handling::transport(&stream).await?.trim(&stream).await?;
+    let until = match until {
+        Some(until) => position(&until)?,
+        None => Position::At(laravel::now().timestamp()),
+    };
+    let transport = handling::transport(&stream).await?;
+    let unread = unread(&transport, &stream, &services).await?;
+    if !unread.is_empty() {
+        console.error(format!("{} never read the {stream} stream: nothing trimmed.", unread.join(", ")));
+        return Ok(1);
+    }
+    let trimmed = transport.trim(&stream, &until).await?;
     console.success(format!("{trimmed} events trimmed from the {stream} stream."));
 
-    Ok(())
+    Ok(0)
 }
 
 /// Copy the stream into an archive on the archive disk, one envelope per line.
@@ -190,31 +223,35 @@ pub async fn stream_export(
     /// Only the events this service emitted.
     #[arg(long)]
     emitter: Option<String>,
-    /// Stop at what every service acknowledged.
+    /// Only what every service acknowledged; with --until, the export stops at the older of the two.
     #[arg(long)]
     acknowledged: bool,
+    /// Then remove from the stream what was exported, up to the last event read.
+    #[arg(long)]
+    trim: bool,
+    /// With --trim: the services that read the stream, as for `stream:trim`.
+    #[arg(long, value_delimiter = ',')]
+    services: Vec<String>,
     microservice: Section<Microservice>,
     console: &mut Console,
-) -> laravel::Result<()> {
+) -> laravel::Result<u8> {
     let stream = stream.unwrap_or_else(|| "default".to_owned());
     let filter = Filter::new(since.as_deref(), until.as_deref(), condition.as_deref(), emitter)?;
+    if trim && (filter.since.is_some() || filter.name.is_some() || filter.emitter.is_some()) {
+        return Err(laravel::Error::msg(
+            "--trim removes everything up to the end of the export: leave --since, --where and --emitter out",
+        ));
+    }
     let transport = handling::transport(&stream).await?;
-    let until = if acknowledged {
-        if filter.until.is_some() {
-            return Err(laravel::Error::msg("--acknowledged already sets where the export stops: leave --until out"));
+    if trim {
+        let unread = unread(&transport, &stream, &services).await?;
+        if !unread.is_empty() {
+            console.error(format!("{} never read the {stream} stream: nothing exported.", unread.join(", ")));
+            return Ok(1);
         }
-        match transport.confirmed_until(&stream).await? {
-            Some(confirmed) => Some(Position::Entry(confirmed)),
-            None => {
-                console.info("No service acknowledged anything yet: nothing to export.");
-                return Ok(());
-            }
-        }
-    } else {
-        None
-    };
+    }
 
-    let envelopes = slice(&transport, &stream, &filter, until).await?;
+    let (envelopes, last) = slice(&transport, &stream, &filter, acknowledged).await?;
     let exported = envelopes.len();
     let mut lines = String::new();
     for envelope in envelopes {
@@ -223,8 +260,12 @@ pub async fn stream_export(
     }
     disk(&microservice)?.put(&path, lines).await?;
     console.success(format!("{exported} events exported to {path}."));
+    if let (true, Some(last)) = (trim, last) {
+        let trimmed = transport.trim(&stream, &Position::Entry(last)).await?;
+        console.success(format!("{trimmed} events trimmed from the {stream} stream."));
+    }
 
-    Ok(())
+    Ok(0)
 }
 
 /// Put an archive back in its streams: every service receives its events again.

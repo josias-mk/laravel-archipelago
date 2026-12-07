@@ -8,6 +8,7 @@ use laravel::container::Inject;
 use laravel::db;
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
+use laravel::time::{Dates, ToSpan};
 use laravel_microservice::stream::{
     EmitNext, Envelope, Event, HandleNext, Hold, OnHandleFailure, PublishNext, Published, Pulled, Reader,
     ReceiveNext, Stream, StreamInterceptor, StreamTransport, stream_handler,
@@ -862,6 +863,29 @@ async fn trim_removes_only_what_was_acknowledged(app: Application) -> laravel::R
     Ok(())
 }
 
+#[laravel::test(app = analytics)]
+async fn trim_stops_at_until(app: Application) -> laravel::Result<()> {
+    UserRegistered { user_id: 42 }.emit().await?;
+    UserRegistered { user_id: 7 }.emit().await?;
+    consume(&app).await;
+
+    // the date the schedule of run/streams.md gives
+    let week_ago = laravel::now().minus(7.days()).datetime();
+    app.command(&format!("stream:trim --until='{week_ago}'"))
+        .await
+        .assert_successful()
+        .assert_error_output_contains("0 events trimmed");
+    app.command("stream:trim --until=1")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("1 events trimmed");
+    app.command("stream:replay")
+        .await
+        .assert_error_output_contains("1 events replayed");
+
+    Ok(())
+}
+
 fn analytics_archiving() -> Application {
     service("analytics")
         .with_env("EVENT_STREAM_ARCHIVE_DISK", "local")
@@ -911,6 +935,57 @@ async fn an_acknowledged_export_stops_at_what_was_acknowledged(app: Application)
         .assert_error_output_contains("1 events exported");
     let archive = String::from_utf8(disk.get("events.jsonl").await?.to_vec())?;
     assert!(archive.contains("\"user_id\":42") && !archive.contains("\"user_id\":7"), "{archive}");
+
+    Ok(())
+}
+
+#[laravel::test(app = analytics_archiving)]
+async fn until_and_acknowledged_keep_the_older_bound(app: Application) -> laravel::Result<()> {
+    let disk = laravel::storage::fake("local")?;
+    let signups = laravel::resolve::<Signups>().await?;
+    UserRegistered { user_id: 42 }.emit().await?;
+    UserRegistered { user_id: 7 }.emit().await?;
+    consume(&app).await;
+    signups.down_for(9, u32::MAX);
+    UserRegistered { user_id: 9 }.emit().await?;
+    consume(&app).await;
+
+    app.command("stream:export ada.jsonl --until=1 --acknowledged")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("1 events exported");
+    app.command("stream:export confirmed.jsonl --until=3 --acknowledged")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("2 events exported");
+    let archive = String::from_utf8(disk.get("confirmed.jsonl").await?.to_vec())?;
+    assert!(!archive.contains("\"user_id\":9"), "{archive}");
+
+    Ok(())
+}
+
+#[laravel::test(app = analytics_archiving)]
+async fn an_export_trims_only_what_it_exported(app: Application) -> laravel::Result<()> {
+    let disk = laravel::storage::fake("local")?;
+    let signups = laravel::resolve::<Signups>().await?;
+    UserRegistered { user_id: 42 }.emit().await?;
+    consume(&app).await;
+    signups.down_for(7, u32::MAX);
+    UserRegistered { user_id: 7 }.emit().await?;
+    consume(&app).await;
+
+    app.command("stream:export events.jsonl --since=1 --trim").await.assert_failed();
+    app.command("stream:export events.jsonl --acknowledged --trim")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("1 events exported")
+        .assert_error_output_contains("1 events trimmed");
+    let archive = String::from_utf8(disk.get("events.jsonl").await?.to_vec())?;
+    let line: Envelope = serde_json::from_str(archive.trim())?;
+    assert_eq!(line.payload, json!({ "user_id": 42 }));
+    app.command("stream:replay")
+        .await
+        .assert_error_output_contains("1 events replayed");
 
     Ok(())
 }

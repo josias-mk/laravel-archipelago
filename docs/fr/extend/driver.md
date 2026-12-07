@@ -149,8 +149,7 @@ async fn failures(&self, service: &str, stream: &str) -> laravel::Result<Vec<Fai
 async fn forget_failure(&self, service: &str, failure: &Failure) -> laravel::Result<bool>;
 async fn retry_failure(&self, service: &str, failure: &Failure) -> laravel::Result<bool>;
 async fn read(&self, stream: &str, range: &Range) -> laravel::Result<Vec<Pulled>>;
-async fn confirmed_until(&self, stream: &str) -> laravel::Result<Option<String>>;
-async fn trim(&self, stream: &str) -> laravel::Result<u64>;
+async fn trim(&self, stream: &str, until: &Position) -> laravel::Result<u64>;
 async fn was_handled(&self, service: &str, envelope: &Envelope, handler: &str) -> laravel::Result<bool>;
 async fn record_handled(&self, service: &str, envelope: &Envelope, handler: &str, ttl: Duration) -> laravel::Result<()>;
 ```
@@ -164,13 +163,16 @@ async fn record_handled(&self, service: &str, envelope: &Envelope, handler: &str
 | `record_failure`, `failures`, `forget_failure`, `retry_failure` | `defer` avec `direct`, et les commandes des échecs | un échec `defer` n'est pas gardé : l'événement revient, comme avec `block` |
 | `was_handled`, `record_handled` | `handle_once` avec `direct` | le handler échoue à chaque livraison |
 | `read` | `stream:replay`, `stream:export` | la commande échoue |
-| `confirmed_until` | `stream:export --acknowledged` | la commande échoue |
-| `trim` | `stream:trim` | la commande échoue |
+| `trim` | `stream:trim`, `stream:export --trim` | la commande échoue |
 
 `record_failure` garde l'échec tel quel, ou, si le même handler a déjà échoué sur le même événement,
 ajoute un à l'échec gardé. `retry_failure` retire l'échec et fait revenir son événement au prochain
 `pull` du service, avec `retry` rempli ; il répond `false` si l'échec n'était plus là, pour que deux
 relances simultanées ne le renvoient qu'une fois. `record_handled` garde la réussite pendant `ttl`.
+
+`read` avec `range.acknowledged` et `trim` s'arrêtent tous deux avant le premier événement qu'un des
+services qui lisent le flux n'a pas confirmé ; `range.until` et `until` ne font que les arrêter plus tôt.
+Le pilote compare lui-même les deux limites : lui seul sait ordonner ses positions.
 
 Un pilote qui répond `true` à `keeps_a_single_reader` lit seul quand `reader.single()` est
 vrai : le pilote Redis prend une clé de verrou, un pilote RabbitMQ prendrait l'option « Single Active

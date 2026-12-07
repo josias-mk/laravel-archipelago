@@ -142,6 +142,9 @@ pub struct Range {
     pub after: Option<String>,
     pub since: Option<Position>,
     pub until: Option<Position>,
+    // only what every service reading the stream acknowledged: the slice also stops before the first event one of
+    // them hasn't
+    pub acknowledged: bool,
     pub count: u32,
 }
 
@@ -248,16 +251,9 @@ pub trait StreamTransport: Send + Sync + 'static {
         async { Err(laravel::Error::msg("this stream driver can't read a slice of its stream")) }
     }
 
-    // the position up to which every service reading the stream acknowledged; `None` when nothing is
-    fn confirmed_until(&self, stream: &str) -> impl Future<Output = laravel::Result<Option<String>>> + Send {
-        let _ = stream;
-
-        async { Err(laravel::Error::msg("this stream driver can't tell what every reader acknowledged")) }
-    }
-
-    // removes what every service acknowledged, up to `confirmed_until`; how many events went
-    fn trim(&self, stream: &str) -> impl Future<Output = laravel::Result<u64>> + Send {
-        let _ = stream;
+    // removes what every service reading the stream acknowledged, never past `until`; how many events went
+    fn trim(&self, stream: &str, until: &Position) -> impl Future<Output = laravel::Result<u64>> + Send {
+        let _ = (stream, until);
 
         async { Err(laravel::Error::msg("this stream driver can't trim its stream")) }
     }

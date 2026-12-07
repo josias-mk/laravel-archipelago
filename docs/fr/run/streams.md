@@ -25,6 +25,7 @@ tâches qui le concernent :
 ```rust
 // services/iam/src/console/mod.rs, avec les autres tâches
 use laravel::schedule::{self, Schedule};
+use laravel::time::{Dates, ToSpan};
 
 #[schedule::tasks]
 fn stream_maintenance(schedule: &mut Schedule) {
@@ -34,8 +35,12 @@ fn stream_maintenance(schedule: &mut Schedule) {
     schedule.command("stream:prune-consumptions").daily();
     // avec des handlers en defer
     schedule.command("stream:flush-failures --hours=168").daily();
-    // toujours
-    schedule.command("stream:trim").daily();
+    // dans un seul service : iam ; analytics et notifications lisent le flux default.
+    // garde 7 jours pour stream:replay : schedule:run recalcule la date à chaque passage
+    let week_ago = laravel::now().minus(7.days()).datetime();
+    schedule
+        .command(format!("stream:trim --until='{week_ago}' --services=analytics,notifications"))
+        .daily();
 }
 ```
 
@@ -49,7 +54,10 @@ fn stream_maintenance(schedule: &mut Schedule) {
 `stream:prune-publications` retire les anciennes lignes publiées, jamais celles dont l'envoi reste à faire.
 `stream:prune-consumptions` garde 7 jours : au-delà, un événement relu serait traité de nouveau. Avec
 `direct`, les traitements `handle_once` gardés par le transport expirent d'eux-mêmes après 7 jours.
-`stream:trim` ne retire que ce que tous les services lecteurs ont confirmé.
+`stream:trim` ne retire que ce que tous les services qui lisent le flux ont confirmé, et rien
+après `--until` : la date de la tâche garde 7 jours, ce que `stream:replay` peut relire. Redis ne connaît un service qu'à son premier
+`stream:consume` : `--services` nomme les services qui lisent le flux, et `stream:trim` ne retire rien
+tant que l'un d'eux ne l'a jamais lu.
 
 ## Un handler qui échoue
 
@@ -164,8 +172,8 @@ qu'il a déjà traité ; les autres sont exécutés de nouveau, et doivent le su
 ./analytics stream:flush-failures --hours=48
 ```
 
-Un service retiré garde sa position, et `stream:trim` conserve tout ce qu'il n'a pas lu. Supprimez
-son groupe dans chaque flux qu'il lisait, `{stream}` étant le nom du flux :
+Un service retiré garde sa position, et `stream:trim` conserve tout ce qu'il n'a pas lu. Retirez-le de
+`--services`, puis supprimez son groupe dans chaque flux qu'il lisait, `{stream}` étant le nom du flux :
 
 ```shell
 redis-cli -n 5 XGROUP DESTROY stream:{stream} analytics
@@ -174,13 +182,16 @@ redis-cli -n 5 XGROUP DESTROY stream:{stream} analytics
 ## Archiver
 
 ```shell
-./iam stream:export archives/events.jsonl --since=2026-11-01 --acknowledged
+./iam stream:export archives/events.jsonl --until="2026-12-01 00:00" --acknowledged --trim --services=analytics,notifications
 ./iam stream:import archives/events.jsonl
 ```
 
 L'export copie le contenu du flux, une enveloppe par ligne, sur le disque de Laravel Rust que nomme
-`EVENT_STREAM_ARCHIVE_DISK` (le disque par défaut quand il est vide) ; `--acknowledged` s'arrête à ce
-que tous les services ont confirmé. L'import remet une archive dans ses flux, avec les mêmes
+`EVENT_STREAM_ARCHIVE_DISK` (le disque par défaut quand il est vide). `--acknowledged` ne garde que ce
+que tous les services qui lisent le flux ont confirmé ; avec `--until`, l'export s'arrête à la plus
+ancienne des deux limites. `--trim` retire ensuite du flux exactement ce que l'export a lu : lancées
+l'une après l'autre, `stream:export` puis `stream:trim` calculeraient chacune sa limite, et un
+événement confirmé entre les deux serait retiré sans être archivé. L'import remet une archive dans ses flux, avec les mêmes
 identifiants : tous les services la reçoivent de nouveau. Une archive ne garde pas les positions du
 flux : à l'import, `--since` et `--until` prennent des dates. Pour qu'un seul service relise, prenez
 `stream:replay`.

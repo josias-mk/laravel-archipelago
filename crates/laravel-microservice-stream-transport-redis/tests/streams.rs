@@ -738,6 +738,44 @@ async fn trim_waits_for_every_service_that_reads_the_stream() -> laravel::Result
 }
 
 #[tokio::test]
+async fn trim_waits_for_notifications_before_its_first_consume() -> laravel::Result<()> {
+    let mut bench = Bench::new();
+    let iam = bench.service("iam", []).await?;
+    let analytics = bench.service("analytics", []).await?;
+    let notifications = bench.service("notifications", []).await?;
+    emit(&iam, &[42, 7]).await?;
+
+    let recorded = signups(&analytics).await?;
+    let reading = consume(&analytics);
+    eventually("analytics records Ada and Bob", async || Ok(recorded.all() == [42, 7])).await?;
+    stop(reading).await;
+
+    let services = format!("--services={},{}", bench.services[1], bench.services[2]);
+    iam.command(&format!("stream:trim {services}"))
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("never read the default stream");
+    assert_eq!(entries(&iam, &bench.key).await?.ids.len(), 2);
+
+    let sent = signups(&notifications).await?;
+    let reading = consume(&notifications);
+    eventually("notifications records Ada and Bob", async || Ok(sent.all() == [42, 7])).await?;
+    stop(reading).await;
+
+    let ada = entries(&iam, &bench.key).await?.ids[0].id.clone();
+    iam.command(&format!("stream:trim --until={ada} {services}"))
+        .await
+        .assert_successful()
+        .assert_error_output_contains("1 events trimmed");
+    iam.command(&format!("stream:trim {services}"))
+        .await
+        .assert_successful()
+        .assert_error_output_contains("1 events trimmed");
+
+    bench.clean(&iam).await
+}
+
+#[tokio::test]
 async fn status_shows_what_analytics_has_not_read_yet() -> laravel::Result<()> {
     let mut bench = Bench::new();
     let iam = bench.service("iam", []).await?;

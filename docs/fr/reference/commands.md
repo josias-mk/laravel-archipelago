@@ -11,7 +11,7 @@ En développement, lancez-les avec `laravel <commande>` ; en production, avec le
 | `stream:skip` | écarte un événement qui bloque |
 | `stream:monitor` | retard du service, échecs, envois pas encore partis |
 | `stream:replay` | relit d'anciens événements |
-| `stream:trim` | retire du flux ce que tous ont lu |
+| `stream:trim` | retire du flux ce que tous les services qui le lisent ont confirmé |
 | `stream:export <fichier>` | copie le flux dans une archive |
 | `stream:import <fichier>` | remet une archive dans le flux |
 | `stream:list-failures` | liste les échecs mis de côté par `defer` |
@@ -34,10 +34,12 @@ le service garde du flux s'appelle `stream:{verbe}-{objet}`.
 | `--handler` | `retry-failures`, `forget-failure` : seulement les échecs de ce handler |
 | `--hours` | `flush-failures` : seulement les échecs de plus de tant d'heures |
 | `--since` | `replay`, `export`, `import` |
-| `--until` | `replay`, `skip`, `export`, `import` |
+| `--until` | `replay`, `skip`, `trim`, `export`, `import` |
 | `--where` | `replay`, `export`, `import` |
 | `--emitter` | `export`, `import` |
-| `--acknowledged` | `export` |
+| `--acknowledged` | `export` : seulement ce que tous ont confirmé ; avec `--until`, la plus ancienne des deux limites |
+| `--trim` | `export` : retire ensuite du flux ce qui a été exporté ; pas avec `--since`, `--where`, `--emitter` |
+| `--services` | `trim`, `export --trim` : les services qui lisent le flux ; rien n'est retiré tant que l'un d'eux ne l'a jamais lu |
 
 `--since` et `--until` prennent une date en UTC (`"2026-12-02 09:00"`), comme l'horloge de Laravel
 Rust, ou un identifiant d'entrée du flux (`1733130000000-0`) : l'identifiant vise un événement précis.
