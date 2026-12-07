@@ -1,0 +1,105 @@
+use laravel::config::Section;
+use laravel::console::{Console, command};
+use laravel::db::{self, col};
+use laravel_archipelago::Archipelago;
+
+use crate::NAME;
+use crate::config::{OutboxPublisher, Relays};
+use crate::outbox::{OUTBOX, Outbox, RELAYS};
+
+/// Send the events the service emitted, from its outbox, until stopped.
+#[command("stream:publish", long_running)]
+pub async fn stream_publish(
+    archipelago: Section<Archipelago>,
+    config: Section<OutboxPublisher>,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    if archipelago.publisher_driver != NAME {
+        console.info(format!(
+            "EVENT_STREAM_PUBLISHER_DRIVER is `{}`, which sends from emit(): stream:publish has nothing to do",
+            archipelago.publisher_driver
+        ));
+        return Ok(());
+    }
+    let outbox = Outbox::new(&archipelago.name, &config);
+    tables_exist(outbox.relays()).await?;
+
+    let shutdown = console.trap_shutdown()?;
+    console.info(format!("{} sends its events from its outbox", archipelago.name));
+
+    outbox.run(&shutdown).await
+}
+
+#[derive(db::FromRow)]
+struct Waiting {
+    event_id: String,
+    event_name: String,
+    stream_name: String,
+    held_by: Option<String>,
+}
+
+/// List the emitted events the outbox hasn't sent yet, oldest first, with the process that sends each.
+#[command("stream:list-publications")]
+pub async fn stream_list_publications(console: &mut Console) -> laravel::Result<()> {
+    let waiting: Vec<Waiting> = db::table(OUTBOX)
+        .select(["event_id", "event_name", "stream_name", "held_by"])
+        .order_by("id")
+        .get()
+        .await?;
+    if waiting.is_empty() {
+        console.info("No publications waiting.");
+        return Ok(());
+    }
+
+    console.table(
+        ["Event", "Name", "Stream", "Held by"],
+        waiting.into_iter().map(|row| {
+            [
+                row.event_id,
+                row.event_name,
+                row.stream_name,
+                row.held_by.unwrap_or_default(),
+            ]
+        }),
+    );
+
+    Ok(())
+}
+
+/// Give up sending one emitted event the outbox still holds.
+#[command("stream:forget-publication")]
+pub async fn stream_forget_publication(
+    /// The emitted event's ID.
+    event_id: String,
+    console: &mut Console,
+) -> laravel::Result<u8> {
+    let deleted = db::table(OUTBOX)
+        .filter(col("event_id").eq(event_id.as_str()))
+        .delete()
+        .await?;
+    if deleted == 0 {
+        console.error(format!("no publication waits with the event ID `{event_id}`"));
+        return Ok(1);
+    }
+    console.success(format!("Publication {event_id} forgotten."));
+
+    Ok(0)
+}
+
+// declared by this library's provider: a missing one means migrate hasn't run since outbox was chosen
+async fn tables_exist(relays: &Relays) -> laravel::Result<()> {
+    let connection = db::default_connection()?;
+    let mut needed = vec![OUTBOX];
+    if matches!(relays, Relays::Database) {
+        needed.push(RELAYS);
+    }
+    for table in needed {
+        if !connection.schema().has_table(table).await? {
+            return Err(laravel::Error::msg(format!(
+                "the {table} table is missing: run migrate"
+            )));
+        }
+    }
+
+    Ok(())
+}
