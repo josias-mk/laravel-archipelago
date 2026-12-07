@@ -65,7 +65,7 @@ consumer direct            handler send_welcome        votre transport
  │── pull(reader) ─────────────────────────────────────►│ les prochains événements, tenus pour ce processus
  │◄── Ada ──────────────────────────────────────────────│
  │── send_welcome(Ada) ──►│
- │── renew(reader, [Ada]) ─────────────────────────────►│ tous les tiers du délai de reprise, pendant le handler
+ │── renew(reader, [Ada]) ─────────────────────────────►│ toutes les reader.heartbeat_time(), pendant le handler
  │── acknowledge(reader, Ada) ─────────────────────────►│ Ada ne reviendra plus
 ```
 
@@ -82,7 +82,7 @@ Chaque processus lit sous `reader.name()`, et chaque service garde sa propre pos
 `stream:consume` doit s'arrêter. Un travail de fond du pilote, comme la prolongation d'un verrou,
 s'arrête quand `reader.liveness().is_alive()` devient faux : le processus ne lit plus.
 
-Le pilote se déclare par `laravel_microservice::stream_transport!`, dans sa bibliothèque, et un service
+Le pilote se déclare par `laravel_archipelago::stream_transport!`, dans sa bibliothèque, et un service
 le choisit avec `EVENT_STREAM_TRANSPORT_DRIVER=nom`, ou pour un flux, par `Stream::driver("nom")`.
 [La fin de cette page](#ou-le-paquet-range-les-pilotes) montre comment le paquet le retrouve.
 
@@ -185,8 +185,9 @@ les nouveaux événements.
 
 Le `Reader` porte aussi les réglages de lecture communs à tous les pilotes, que chacun applique avec
 les moyens de son serveur : `reader.wait_time()` (attente d'un nouvel événement),
-`reader.pull_size()` (événements pris à chaque `pull`) et `reader.takeover_time()` (délai avant de
-reprendre ce qu'un processus arrêté tenait).
+`reader.pull_size()` (événements pris à chaque `pull`), `reader.takeover_time()` (délai avant de
+reprendre ce qu'un processus arrêté tenait) et `reader.heartbeat_time()` (intervalle entre deux
+signes de vie d'un processus, toujours plus court que le délai de reprise).
 
 `stream:trim`, `stream:export` et `stream:replay` ajoutent chacune la leur, de la même façon.
 
@@ -207,13 +208,13 @@ pub trait RpcTransport: Send + Sync + 'static {
 }
 ```
 
-Il se déclare par `laravel_microservice::rpc_transport!`, dans sa bibliothèque, et les appels
+Il se déclare par `laravel_archipelago::rpc_transport!`, dans sa bibliothèque, et les appels
 l'utilisent avec `RPC_DRIVER=nom`. Le paquet ne lui donne que le nom du service appelé : trouver où le
 joindre est son affaire. Le pilote HTTP lit l'adresse que le service a déclarée par
 `RpcHttp::service("iam", …)` ; un pilote NATS en déduit un sujet.
 
 Il doit aussi fournir le côté appelé : il reconstruit le même `Call`, en-têtes compris, et le passe à
-`laravel_microservice::rpc::answer(call)`, qui vérifie le message, exécute la fonction `#[answers]` et
+`laravel_archipelago::rpc::answer(call)`, qui vérifie le message, exécute la fonction `#[answers]` et
 rend sa réponse comme `invoke` : `laravel::Result<Option<serde_json::Value>>`.
 C'est au pilote d'authentifier l'appelant avant cela. Écrire son nom dans une configuration ne suffit
 donc pas à joindre un service : chaque service appelé doit avoir ce côté en marche.
@@ -230,13 +231,16 @@ vide). Un autre stockage, comme S3, est un disque de Laravel Rust de plus (`file
 ## Un exemple complet : NATS
 
 [NATS](https://docs.nats.io/) est un serveur de messages que tous les services joignent, comme ils
-joignent Redis. La bibliothèque ci-dessous, `laravel-microservice-nats`, fait passer les événements
-par JetStream, la partie de NATS qui garde les messages, et les appels par la demande-réponse de NATS.
-Les services ne changent pas : seuls leurs fournisseurs et leur `.env` changent.
+joignent Redis. L'exemple tient en deux bibliothèques, une par famille comme celles du paquet :
+`laravel-archipelago-stream-transport-nats` fait passer les événements par JetStream, la partie de
+NATS qui garde les messages ; `laravel-archipelago-rpc-nats` fait passer les appels par la
+demande-réponse de NATS. Un service prend l'une, l'autre ou les deux : `notifications` peut lire ses
+événements sur NATS et appeler `iam` en HTTP. Les services ne changent pas : seuls leurs fournisseurs
+et leur `.env` changent.
 
 ```
 iam émet « Ada inscrite »
-  ─► JetStream, flux MICROSERVICE, sujet microservice.events
+  ─► JetStream, flux ARCHIPELAGO, sujet archipelago.events
        (l'id de l'enveloppe sert d'id au message : envoyé deux fois, il n'est gardé qu'une)
 notifications lit avec son consommateur durable « notifications »  ─► sa propre position
 analytics     lit avec son consommateur durable « analytics »      ─► sa propre position
@@ -247,96 +251,76 @@ analytics appelle iam : Grants { user_id: 42 }
   ─► demande NATS sur le sujet iam.rpc.1.grants ─► iam écoute ce sujet et répond
 ```
 
-Elle s'appuie sur [`async-nats`](https://docs.rs/async-nats), le client NATS officiel pour Rust, qui
-tourne sur Tokio comme Laravel Rust.
+Toutes deux s'appuient sur [`async-nats`](https://docs.rs/async-nats), le client NATS officiel pour
+Rust, qui tourne sur Tokio comme Laravel Rust.
+
+### Les événements : `laravel-archipelago-stream-transport-nats`
 
 ```toml
-# laravel-microservice-nats/Cargo.toml
+# laravel-archipelago-stream-transport-nats/Cargo.toml
 [package]
-name = "laravel-microservice-nats"
+name = "laravel-archipelago-stream-transport-nats"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
 laravel-rust = { version = "0.1", default-features = false }
-laravel-microservice = "0.1"
+laravel-archipelago = "0.1"
 async-nats = "0.53"
 futures = "0.3"
-serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ```
 
 ```rust
-// laravel-microservice-nats/src/lib.rs
+// laravel-archipelago-stream-transport-nats/src/lib.rs
 mod config;
-mod listen_command;
-mod rpc;
-mod stream;
+mod transport;
 
-pub use config::Nats;
-pub use rpc::{NatsRpc, listen};
-pub use stream::NatsStream;
+pub use config::NatsStream;
+pub use transport::NatsStreamTransport;
 
 use laravel::config::{Config, Env};
-use laravel::container::{Container, Registrar};
+use laravel::container::Container;
 use laravel::foundation::ServiceProvider;
 
-pub struct NatsServiceProvider;
+pub struct NatsStreamServiceProvider;
 
-impl ServiceProvider for NatsServiceProvider {
+impl ServiceProvider for NatsStreamServiceProvider {
     fn config(&self, config: &mut Config, env: &Env) {
         config.discover(env!("CARGO_CRATE_NAME"), env);
     }
-
-    fn register(&self, app: &mut Registrar) {
-        // la commande nats:listen
-        app.discover(env!("CARGO_CRATE_NAME"));
-    }
 }
 
-// EVENT_STREAM_TRANSPORT_DRIVER=nats le choisit pour les événements, chez un service qui a enregistré
-// ce fournisseur : c'est lui qui pose la section Nats
-laravel_microservice::stream_transport! {
+// EVENT_STREAM_TRANSPORT_DRIVER=nats le choisit, chez un service qui a enregistré ce fournisseur :
+// c'est lui qui pose la section NatsStream
+laravel_archipelago::stream_transport! {
     name: "nats",
-    enabled: |config: &Config| config.get::<Nats>().is_some(),
+    enabled: |config: &Config| config.get::<NatsStream>().is_some(),
     make: |app: Container| async move {
-        let nats = app.config().section::<Nats>();
+        let nats = app.config().section::<NatsStream>();
 
-        NatsStream::connect(&nats.stream_url, &nats.stream, &nats.subject).await
+        NatsStreamTransport::connect(&nats.url, &nats.stream, &nats.subject).await
     },
-}
-
-// RPC_DRIVER=nats le choisit pour les appels
-laravel_microservice::rpc_transport! {
-    name: "nats",
-    enabled: |config: &Config| config.get::<Nats>().is_some(),
-    make: |app: Container| async move { NatsRpc::connect(&app.config().section::<Nats>().rpc_url).await },
 }
 ```
 
 ```rust
-// laravel-microservice-nats/src/config.rs
+// laravel-archipelago-stream-transport-nats/src/config.rs
 use laravel::config::Section;
 
 #[derive(Clone, Section)]
-pub struct Nats {
-    // le nom du service, qui préfixe les sujets de ses appels
-    #[env("SERVICE_NAME", required)]
-    pub service: String,
-    // le serveur des événements et celui des appels : le même, ou deux différents
+pub struct NatsStream {
     #[env("EVENT_STREAM_TRANSPORT_NATS_URL", default = "nats://127.0.0.1:4222")]
-    pub stream_url: String,
-    #[env("RPC_NATS_URL", default = "nats://127.0.0.1:4222")]
-    pub rpc_url: String,
+    pub url: String,
     // le flux JetStream qui garde les événements
-    #[env("EVENT_STREAM_TRANSPORT_NATS_STREAM", default = "MICROSERVICE")]
+    #[env("EVENT_STREAM_TRANSPORT_NATS_STREAM", default = "ARCHIPELAGO")]
     pub stream: String,
-    #[env("EVENT_STREAM_TRANSPORT_NATS_SUBJECT", default = "microservice.events")]
+    #[env("EVENT_STREAM_TRANSPORT_NATS_SUBJECT", default = "archipelago.events")]
     pub subject: String,
 }
 ```
 
-**Les événements.** Chaque service garde sa position dans un consommateur durable qui porte son nom.
+Chaque service garde sa position dans un consommateur durable qui porte son nom.
 Un seul message est en cours à la fois (`max_ack_pending: 1`) : un message rendu revient avant les
 suivants, et l'ordre du flux tient. NATS confirme un message par le message lui-même : le pilote garde
 ceux qu'il a tirés jusqu'à leur confirmation. Il ne garde ni échecs ni réussites : avec lui, `defer`
@@ -350,7 +334,7 @@ et `handle_once` demandent le consumer `inbox`.
 | `release` | `ack_with(AckKind::Nak(None))` |
 
 ```rust
-// laravel-microservice-nats/src/stream.rs
+// laravel-archipelago-stream-transport-nats/src/transport.rs
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -358,9 +342,9 @@ use async_nats::jetstream::consumer::{AckPolicy, pull};
 use async_nats::jetstream::message::PublishMessage;
 use async_nats::jetstream::{self, AckKind, Message, stream};
 use futures::StreamExt;
-use laravel_microservice::stream::{Envelope, Hold, Published, Pulled, Reader, StreamTransport};
+use laravel_archipelago::stream::{Envelope, Hold, Published, Pulled, Reader, StreamTransport};
 
-pub struct NatsStream {
+pub struct NatsStreamTransport {
     jetstream: jetstream::Context,
     stream: String,
     subject: String,
@@ -368,7 +352,7 @@ pub struct NatsStream {
     held: Mutex<HashMap<String, Message>>,
 }
 
-impl NatsStream {
+impl NatsStreamTransport {
     pub async fn connect(url: &str, stream: &str, subject: &str) -> laravel::Result<Self> {
         let jetstream = jetstream::new(async_nats::connect(url).await?);
 
@@ -393,7 +377,7 @@ impl NatsStream {
     }
 }
 
-impl NatsStream {
+impl NatsStreamTransport {
     async fn publish_one(&self, envelope: &Envelope) -> laravel::Result<Option<String>> {
         let message = PublishMessage::build()
             .payload(serde_json::to_vec(envelope)?.into())
@@ -406,7 +390,7 @@ impl NatsStream {
     }
 }
 
-impl StreamTransport for NatsStream {
+impl StreamTransport for NatsStreamTransport {
     // un par un, dans l'ordre : le premier refus arrête l'envoi
     async fn publish(&self, envelopes: &[Envelope]) -> Published {
         let mut published = Published::default();
@@ -499,13 +483,78 @@ impl StreamTransport for NatsStream {
 }
 ```
 
-**Les appels.** L'appelant envoie une demande NATS. Le service appelé écoute ses sujets dans un
-processus lancé à côté de son serveur, comme le lecteur d'événements.
+### Les appels : `laravel-archipelago-rpc-nats`
+
+L'appelant envoie une demande NATS. Le service appelé écoute ses sujets dans un processus lancé à côté
+de son serveur, comme le lecteur d'événements : `./iam nats:listen`. Comme `laravel-archipelago-rpc-http`,
+la bibliothèque prend le nom du service dans la section `Archipelago`.
+
+```toml
+# laravel-archipelago-rpc-nats/Cargo.toml
+[package]
+name = "laravel-archipelago-rpc-nats"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+laravel-rust = { version = "0.1", default-features = false }
+laravel-archipelago = "0.1"
+async-nats = "0.53"
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+```
 
 ```rust
-// laravel-microservice-nats/src/rpc.rs
+// laravel-archipelago-rpc-nats/src/lib.rs
+mod config;
+mod listen_command;
+mod transport;
+
+pub use config::RpcNats;
+pub use transport::{NatsTransport, listen};
+
+use laravel::config::{Config, Env};
+use laravel::container::{Container, Registrar};
+use laravel::foundation::ServiceProvider;
+
+pub struct RpcNatsServiceProvider;
+
+impl ServiceProvider for RpcNatsServiceProvider {
+    fn config(&self, config: &mut Config, env: &Env) {
+        config.discover(env!("CARGO_CRATE_NAME"), env);
+    }
+
+    fn register(&self, app: &mut Registrar) {
+        // la commande nats:listen
+        app.discover(env!("CARGO_CRATE_NAME"));
+    }
+}
+
+// RPC_DRIVER=nats le choisit, chez un service qui a enregistré ce fournisseur : c'est lui qui pose la
+// section RpcNats
+laravel_archipelago::rpc_transport! {
+    name: "nats",
+    enabled: |config: &Config| config.get::<RpcNats>().is_some(),
+    make: |app: Container| async move { NatsTransport::connect(&app.config().section::<RpcNats>().url).await },
+}
+```
+
+```rust
+// laravel-archipelago-rpc-nats/src/config.rs
+use laravel::config::Section;
+
+#[derive(Clone, Section)]
+pub struct RpcNats {
+    #[env("RPC_NATS_URL", default = "nats://127.0.0.1:4222")]
+    pub url: String,
+}
+```
+
+```rust
+// laravel-archipelago-rpc-nats/src/transport.rs
 use futures::StreamExt;
-use laravel_microservice::rpc::{self, Call, RpcTransport};
+use laravel_archipelago::rpc::{self, Call, RpcTransport};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -516,11 +565,11 @@ enum Reply {
     Failure(String),
 }
 
-pub struct NatsRpc {
+pub struct NatsTransport {
     client: async_nats::Client,
 }
 
-impl NatsRpc {
+impl NatsTransport {
     pub async fn connect(url: &str) -> laravel::Result<Self> {
         Ok(Self {
             client: async_nats::connect(url).await?,
@@ -532,7 +581,7 @@ fn subject(service: &str, version: u32, message: &str) -> String {
     format!("{service}.rpc.{version}.{message}")
 }
 
-impl RpcTransport for NatsRpc {
+impl RpcTransport for NatsTransport {
     async fn invoke(&self, call: &Call) -> laravel::Result<Option<Value>> {
         let response = self
             .client
@@ -579,35 +628,44 @@ pub async fn listen(url: &str, service: &str) -> laravel::Result<()> {
 ```
 
 ```rust
-// laravel-microservice-nats/src/listen_command.rs
+// laravel-archipelago-rpc-nats/src/listen_command.rs
 use laravel::config::Section;
 use laravel::console::{Console, command};
+use laravel_archipelago::Archipelago;
 
-use crate::{Nats, listen};
+use crate::{RpcNats, listen};
 
 /// Répondre aux appels reçus par NATS.
 #[command("nats:listen")]
-pub async fn nats_listen(console: &mut Console, nats: Section<Nats>) -> laravel::Result<()> {
-    console.line(format!("{} écoute ses appels sur {}", nats.service, nats.rpc_url));
+pub async fn nats_listen(
+    console: &mut Console,
+    archipelago: Section<Archipelago>,
+    nats: Section<RpcNats>,
+) -> laravel::Result<()> {
+    console.line(format!("{} écoute ses appels sur {}", archipelago.name, nats.url));
 
-    listen(&nats.rpc_url, &nats.service).await
+    listen(&nats.url, &archipelago.name).await
 }
 ```
 
-**Dans un service :**
+### Dans un service
+
+`iam` prend les deux bibliothèques :
 
 ```rust
-// services/iam/src/app.rs
+// services/iam/src/app.rs, avec NATS à la place d'HTTP et de Redis
 use common::foundation::FoundationServiceProvider;
 use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
-use laravel_microservice::MicroserviceServiceProvider;
-use laravel_microservice_nats::NatsServiceProvider;
+use laravel_archipelago::ArchipelagoServiceProvider;
+use laravel_archipelago_rpc_nats::RpcNatsServiceProvider;
+use laravel_archipelago_stream_transport_nats::NatsStreamServiceProvider;
 
 pub fn configure() -> ApplicationBuilder {
     Application::configure().with_providers(|providers| {
-        providers.add(MicroserviceServiceProvider);
-        providers.add(NatsServiceProvider);
+        providers.add(ArchipelagoServiceProvider);
+        providers.add(NatsStreamServiceProvider);
+        providers.add(RpcNatsServiceProvider);
         providers.add(FoundationServiceProvider);
     })
 }
@@ -621,7 +679,7 @@ EVENT_STREAM_TRANSPORT_NATS_URL=nats://nats.svc:4222
 RPC_NATS_URL=nats://nats.svc:4222
 ```
 
-Comment ce pilote tient chaque garantie :
+Comment ces deux pilotes tiennent chaque garantie :
 
 - **Chaque service lit tous les événements.** NATS garde pour chaque service, sous son nom, l'endroit
   où il en est de sa lecture.
@@ -646,7 +704,7 @@ l'une de l'autre.
 
 ```
 bibliothèque NATS : stream_transport! { name: "nats", enabled: …, make: … }  ─► catalogue : « nats »
-fournisseur NATS  : enregistré par notifications ─► la section Nats existe chez notifications
+fournisseur NATS  : enregistré par notifications ─► la section NatsStream existe chez notifications
 .env              : EVENT_STREAM_TRANSPORT_DRIVER=nats
 démarrage         : « nats » est au catalogue, et `enabled` le dit présent chez notifications
 premier événement : le paquet appelle `make`, garde le transport
@@ -661,7 +719,7 @@ comme `EVENT_STREAM_TRANSPORT_DRIVER=kafka`, empêche le service de démarrer :
 ### Les publishers
 
 Un publisher décide comment un événement émis quitte le service. Il se déclare de la même façon, par
-`laravel_microservice::stream_publisher!`, et `EVENT_STREAM_PUBLISHER_DRIVER=nom` le choisit :
+`laravel_archipelago::stream_publisher!`, et `EVENT_STREAM_PUBLISHER_DRIVER=nom` le choisit :
 
 ```rust
 pub trait Publisher: Send + Sync + 'static {
@@ -675,11 +733,11 @@ pub trait Publisher: Send + Sync + 'static {
 
 | Publisher | Fourni par | Ce qu'il fait |
 |---|---|---|
-| `outbox` | `laravel-microservice-stream-publisher-outbox`, défaut | écrit l'outbox dans la transaction et envoie juste après le commit ; sa commande `stream:publish` reprend ce qu'un processus mort a laissé |
+| `outbox` | `laravel-archipelago-stream-publisher-outbox`, défaut | écrit l'outbox dans la transaction et envoie juste après le commit ; sa commande `stream:publish` reprend ce qu'un processus mort a laissé |
 | `direct` | le cœur | envoie après le commit, sans outbox |
 | un autre | une bibliothèque | par exemple une outbox lue dans le journal de la base, comme Debezium |
 
-Pour envoyer, un publisher appelle `laravel_microservice::stream::send(&enveloppes)`, qui passe par le
+Pour envoyer, un publisher appelle `laravel_archipelago::stream::send(&enveloppes)`, qui passe par le
 transport choisi et rend un `Published`. Un publisher qui envoie plus tard apporte sa propre commande,
 comme `outbox` apporte `stream:publish`, et ses tables par ses propres migrations. Ses réglages
 (pause, attentes entre deux essais) portent son nom : `EVENT_STREAM_PUBLISHER_{NOM}_…`, comme
@@ -688,7 +746,7 @@ comme `outbox` apporte `stream:publish`, et ses tables par ses propres migration
 ### Les consumers
 
 Un consumer décide comment le service reçoit ses événements. Il se déclare par
-`laravel_microservice::stream_consumer!`, et `EVENT_STREAM_CONSUMER_DRIVER=nom` le choisit. Le cœur
+`laravel_archipelago::stream_consumer!`, et `EVENT_STREAM_CONSUMER_DRIVER=nom` le choisit. Le cœur
 garde `stream:consume` et le nom des commandes des échecs, et les transmet au consumer choisi :
 
 ```rust
@@ -707,9 +765,9 @@ pub trait Consumer: Send + Sync + 'static {
 | Consumer | Fourni par | Ce qu'il fait |
 |---|---|---|
 | `direct` | le cœur, défaut | traite chaque événement dès qu'il le tire, puis le confirme ; ses échecs et ses réussites `handle_once` sont gardés par le transport |
-| `inbox` | `laravel-microservice-stream-consumer-inbox` | écrit l'événement dans sa table à l'arrivée, le confirme, le traite ; la ligne passe à faite dans la transaction du handler |
+| `inbox` | `laravel-archipelago-stream-consumer-inbox` | écrit l'événement dans sa table à l'arrivée, le confirme, le traite ; la ligne passe à faite dans la transaction du handler |
 
-Un consumer lance les handlers du service par le module `laravel_microservice::stream::handling`, que
+Un consumer lance les handlers du service par le module `laravel_archipelago::stream::handling`, que
 `direct` et `inbox` utilisent tous les deux :
 
 | Fonction | Ce qu'elle rend |

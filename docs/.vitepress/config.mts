@@ -1,7 +1,7 @@
 import { defineConfig } from 'vitepress'
 
 export default defineConfig({
-  title: 'Laravel Microservice · proposition',
+  title: 'Laravel Archipelago · proposition',
   description: 'Des applications Laravel Rust en microservices : appels signés, événements fiables, copies en lecture seule.',
   lang: 'fr-FR',
   cleanUrls: true,
@@ -23,7 +23,7 @@ export default defineConfig({
       {
         text: '1. Comprendre',
         items: [
-          { text: 'Laravel Microservice', link: '/fr/' },
+          { text: 'Laravel Archipelago', link: '/fr/' },
           { text: 'Le projet d’exemple', link: '/fr/understand/example' },
           { text: 'Brancher un service', link: '/fr/understand/service' },
           { text: 'Les mots employés', link: '/fr/understand/words' },

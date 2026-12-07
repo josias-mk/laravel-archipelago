@@ -1,6 +1,6 @@
-# Laravel Microservice
+# Laravel Archipelago
 
-Laravel Microservice fait travailler ensemble des applications Laravel Rust en microservices :
+Laravel Archipelago fait travailler ensemble des applications Laravel Rust en microservices :
 chacune possède ses données, et elles ne se parlent que par des appels signés sur des contrats
 partagés, des événements fiables et des copies en lecture seule des lignes les unes des autres. Il ne
 dépend que de Laravel Rust.
@@ -20,19 +20,19 @@ dépend que de Laravel Rust.
 
 ```toml
 # services/iam/Cargo.toml, sous [dependencies]
-laravel-microservice = "0.1"
-laravel-microservice-rpc-http = "0.1"
-laravel-microservice-stream-transport-redis = "0.1"
-laravel-microservice-stream-publisher-outbox = "0.1"
+laravel-archipelago = "0.1"
+laravel-archipelago-rpc-http = "0.1"
+laravel-archipelago-stream-transport-redis = "0.1"
+laravel-archipelago-stream-publisher-outbox = "0.1"
 common = { path = "../../common" }
 ```
 
 | Bibliothèque | Contenu |
 |---|---|
-| `laravel-microservice` | contrats, appels, événements, copies |
-| `laravel-microservice-rpc-http` | appels en HTTP signé |
-| `laravel-microservice-stream-transport-redis` | événements sur Redis Streams |
-| `laravel-microservice-stream-publisher-outbox` | événements écrits en base avec le travail du service, envoyés juste après le commit ; `stream:publish` reprend ce qu'un processus mort a laissé |
+| `laravel-archipelago` | contrats, appels, événements, copies |
+| `laravel-archipelago-rpc-http` | appels en HTTP signé |
+| `laravel-archipelago-stream-transport-redis` | événements sur Redis Streams |
+| `laravel-archipelago-stream-publisher-outbox` | événements écrits en base avec le travail du service, envoyés juste après le commit ; `stream:publish` reprend ce qu'un processus mort a laissé |
 
 Le cœur ne connaît aucun transport, ni l'envoi par outbox. Chacun est une bibliothèque à part, et vous
 n'installez que ceux que vous utilisez. Pour un autre système que Redis ou HTTP, comme NATS, voyez

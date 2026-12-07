@@ -53,7 +53,7 @@ edition = "2024"
 
 [dependencies]
 laravel-rust = { version = "0.1", default-features = false, features = ["database"] }
-laravel-microservice = "0.1"
+laravel-archipelago = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
@@ -107,8 +107,11 @@ bibliothèque, l'attribut [`#[shadow]`](/fr/talk/copies) les lit.
 ## Ce que foundation ajoute
 
 `foundation` a son fournisseur, que chaque service active une fois dans son `app.rs`
-([Brancher un service](/fr/understand/service#les-fournisseurs)). Il fait deux choses :
+([Brancher un service](/fr/understand/service#les-fournisseurs)). Il fait trois choses :
 
+- Il demande à Laravel Rust de lire les réglages écrits dans `common`, comme `Gateway`
+  (`GATEWAY_SECRET`), par `config.discover`. Sans cela, le garde répond par une erreur 500 à la première
+  demande authentifiée.
 - Il demande à Laravel Rust de trouver les marques écrites dans `common`, comme le `#[singleton]` du
   [garde `TrustedIdentity`](/fr/talk/calls#analytics-verifie-l-identite-et-la-permission). Laravel
   Rust ne les cherche seul que dans le code de l'application ; une bibliothèque le lui demande par
@@ -117,6 +120,7 @@ bibliothèque, l'attribut [`#[shadow]`](/fr/talk/copies) les lit.
 
 ```rust
 // common/src/foundation/provider.rs
+use laravel::config::{Config, Env};
 use laravel::container::Registrar;
 use laravel::foundation::ServiceProvider;
 
@@ -125,6 +129,10 @@ use crate::foundation::http::middleware::set_locale;
 pub struct FoundationServiceProvider;
 
 impl ServiceProvider for FoundationServiceProvider {
+    fn config(&self, config: &mut Config, env: &Env) {
+        config.discover(env!("CARGO_CRATE_NAME"), env);
+    }
+
     fn register(&self, app: &mut Registrar) {
         app.discover(env!("CARGO_CRATE_NAME"));
 
@@ -140,13 +148,16 @@ pub mod middleware;
 
 ```rust
 // common/src/foundation/http/middleware/mod.rs
-mod set_locale;
+mod locale;
 
-pub use set_locale::set_locale;
+pub use locale::set_locale;
 ```
 
+Le module s'appelle `locale` et non `set_locale` : `#[middleware]` crée aussi un type du nom de la
+fonction, qui entrerait en conflit avec un module de même nom.
+
 ```rust
-// common/src/foundation/http/middleware/set_locale.rs
+// common/src/foundation/http/middleware/locale.rs
 use laravel::context;
 use laravel::http::{Next, Request, Response, middleware};
 

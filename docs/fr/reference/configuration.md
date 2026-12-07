@@ -5,38 +5,43 @@ Les réglages du cœur sont ici. Chaque transport a les siens sur sa page :
 
 ## Variables
 
-Chaque nom dit à qui appartient le réglage : `RPC_` ou `EVENT_STREAM_`, puis la partie du paquet
+Chaque nom dit à qui appartient le réglage : `RPC_`, `EVENT_STREAM_` ou `SHADOW_` (les copies), puis la partie du paquet
 (`TRANSPORT`, `CONSUMER` pour la réception, `PUBLISHER` pour l'envoi, `ARCHIVE`), puis le
 pilote quand le réglage n'existe que pour lui. Une durée finit par `_TIME` (sauf `TIMEOUT` et `TTL`),
 une liste de durées par `_TIMES`, un nombre par `_COUNT`, et le nombre d'éléments qu'une opération
-demande à la fois par le nom de l'opération suivi de `_SIZE` (`PULL_SIZE`, `READ_SIZE`, `PUSH_SIZE`).
+demande à la fois par le nom de l'opération suivi de `_SIZE` (`PULL_SIZE`, `READ_SIZE`, `PUSH_SIZE`,
+`ANNOUNCE_SIZE`).
 
 | Variable | Défaut | Rôle |
 |---|---|---|
 | `SERVICE_NAME` | obligatoire | nom du service |
 | `RPC_DRIVER` | `http` | pilote des appels |
-| `RPC_CACHE_CONNECTION` | `shared` | Redis des réponses gardées ; `memory` pour les tests |
+| `RPC_CACHE_DRIVER` | `redis` | où vivent les réponses gardées : `redis` (le Redis commun) ou `memory` (pour les tests) |
+| `RPC_CACHE_URL` | vide | avec `redis` : adresse du Redis commun ; sans elle, le premier `.remember` échoue |
 | `RPC_CACHE_PREFIX` | vide | préfixe de leurs clés |
 | `RPC_TIMEOUT` | 2 s | attente maximale d'une réponse |
 | `RPC_BREAKER_FAILURE_COUNT` | 5 | échecs de suite avant la mise à l'écart d'un service |
 | `RPC_BREAKER_OPEN_TIME` | 10 s | durée de la mise à l'écart |
+| `RPC_REJECT_REPLAYS_TIME` | 60 s | durée pendant laquelle `RejectReplays` garde l'identifiant d'un appel reçu ; avec `rpc-http`, au moins le double de `RPC_HTTP_SIGNATURE_TTL`, sinon le service ne démarre pas |
 | `EVENT_STREAM_TRANSPORT_DRIVER` | `redis` | vers quel serveur partent les événements |
 | `EVENT_STREAM_CONSUMER_WAIT_TIME` | 5 s | attente d'un nouvel événement, interrompue dès qu'il arrive |
 | `EVENT_STREAM_CONSUMER_PULL_SIZE` | 50 | événements qu'un processus prend à chaque `pull`, et garde jusqu'à les confirmer |
 | `EVENT_STREAM_CONSUMER_TAKEOVER_TIME` | 60 s | délai avant qu'un autre processus reprenne ce qu'un processus arrêté tenait |
+| `EVENT_STREAM_CONSUMER_HEARTBEAT_TIME` | 20 s | intervalle entre deux signes de vie d'un processus : il renouvelle ce qu'il tient, ou regarde si ce qu'il attend s'est libéré ; au-dessus de 0 et sous `EVENT_STREAM_CONSUMER_TAKEOVER_TIME`, sinon le service ne démarre pas |
 | `EVENT_STREAM_CONSUMER_SINGLE_ACTIVE` | `false` | un seul processus du service lit à la fois |
 | `EVENT_STREAM_CONSUMER_HANDLE_ONCE_TIME` | 7 jours | durée pendant laquelle un événement déjà traité, reçu de nouveau, n'est pas retraité : marques `handle_once` de `direct`, lignes de `inbox` |
 | `EVENT_STREAM_CONSUMER_ON_FAILURE` | `block` | conduite quand un handler a épuisé ses essais : `block`, `skip` ou `defer` |
-| `EVENT_STREAM_CONSUMER_BACKOFF_TIMES` | `2,4,8,16,32,60` | secondes d'attente avant chaque nouvel essai ; la dernière se répète |
+| `EVENT_STREAM_CONSUMER_BACKOFF_TIMES` | `2,4,8,16,32,60` | secondes d'attente avant chaque nouvel essai d'un handler, et après chaque erreur de lecture du flux ; la dernière se répète |
 | `EVENT_STREAM_CONSUMER_DRIVER` | `direct` | comment le service reçoit : `direct`, `inbox` |
 | `EVENT_STREAM_PUBLISHER_DRIVER` | `outbox` | comment ils partent : `outbox`, `direct` |
 | `EVENT_STREAM_PUBLISHER_OUTBOX_SLEEP_TIME` | 3 s | `outbox` : pause de `stream:publish` quand aucun processus mort n'a rien laissé |
 | `EVENT_STREAM_PUBLISHER_OUTBOX_PUSH_SIZE` | 100 | `outbox` : lignes de l'outbox d'un flux que chaque envoi prend |
-| `EVENT_STREAM_PUBLISHER_OUTBOX_BACKOFF_TIMES` | `2,4,8,16,32,60` | `outbox` : secondes d'attente avant de renvoyer un événement qui n'est pas parti ; la dernière se répète |
+| `EVENT_STREAM_PUBLISHER_OUTBOX_BACKOFF_TIMES` | `2,4,8,16,32,60` | `outbox` : secondes d'attente avant de renvoyer un événement qui n'est pas parti, et après chaque erreur de lecture de l'outbox ; la dernière se répète |
 | `EVENT_STREAM_PUBLISHER_OUTBOX_RELAY_DRIVER` | `database` | `outbox` : où les `stream:publish` d'un service notent lequel envoie chaque flux : `database` (la table `event_stream_publication_relays`) ou `redis` |
-| `EVENT_STREAM_PUBLISHER_OUTBOX_RELAY_REDIS_CONNECTION` | `shared` | avec `redis` : la connexion, commune aux instances du service ; une clé par flux et par service, `stream:{stream}:{service}:relay`, dont le début suit `EVENT_STREAM_TRANSPORT_REDIS_PREFIX` |
+| `EVENT_STREAM_PUBLISHER_OUTBOX_RELAY_REDIS_URL` | vide | avec `redis` : adresse du Redis commun aux instances du service ; sans elle, le service ne démarre pas. Une clé par flux et par service, `stream:{stream}:{service}:relay`, dont le début suit `EVENT_STREAM_TRANSPORT_REDIS_PREFIX` |
 | `EVENT_STREAM_PUBLISHER_OUTBOX_TIMEOUT` | 30 s | `outbox` : attente maximale de la réponse du serveur pour un lot ; au-delà, le lot compte comme raté. Un événement, ou un flux repris par `stream:publish`, reste tenu au plus le double |
 | `EVENT_STREAM_ARCHIVE_DISK` | vide | disque de Laravel Rust des exports ; vide, celui de `FILESYSTEM_DISK` |
+| `SHADOW_ANNOUNCE_SIZE` | 100 | lignes de la table source lues à la fois quand le propriétaire les annonce toutes : `shadows:announce`, réponse à `shadows:want` |
 
 - **`RPC_TIMEOUT`**, **`RPC_BREAKER_FAILURE_COUNT`** et **`RPC_BREAKER_OPEN_TIME`** valent pour tout
   pilote d'appels : [quand un appel échoue](/fr/talk/calls#quand-ca-echoue) décrit la mise à l'écart.
@@ -54,24 +59,25 @@ demande à la fois par le nom de l'opération suivi de `_SIZE` (`PULL_SIZE`, `RE
 - **`EVENT_STREAM_CONSUMER_DRIVER=direct`** traite chaque événement dès qu'il le tire, puis le confirme :
   le transport le garde entre-temps, rien ne se perd. Ses échecs `defer` et ses traitements
   `handle_once` sont gardés par le transport. `inbox` écrit d'abord l'événement dans la table du service ;
-  il vient de la bibliothèque `laravel-microservice-stream-consumer-inbox`. Un consumer choisi mais non
+  il vient de la bibliothèque `laravel-archipelago-stream-consumer-inbox`. Un consumer choisi mais non
   enregistré empêche le service de démarrer.
-- **`EVENT_STREAM_CONSUMER_WAIT_TIME`**, **`EVENT_STREAM_CONSUMER_PULL_SIZE`** et
-  **`EVENT_STREAM_CONSUMER_TAKEOVER_TIME`** valent pour tous les pilotes ; chacun les applique avec les
+- **`EVENT_STREAM_CONSUMER_WAIT_TIME`**, **`EVENT_STREAM_CONSUMER_PULL_SIZE`**,
+  **`EVENT_STREAM_CONSUMER_TAKEOVER_TIME`** et **`EVENT_STREAM_CONSUMER_HEARTBEAT_TIME`** valent pour
+  tous les pilotes ; chacun les applique avec les
   moyens de son serveur : [Redis](/fr/reference/stream-redis).
 - **`EVENT_STREAM_CONSUMER_SINGLE_ACTIVE=true`** garde l'ordre de `block` même quand le service tourne en
   plusieurs processus, et après un redémarrage. Tous les processus du service doivent avoir la même
   valeur. Un pilote qui ne sait pas tenir un lecteur unique fait échouer `stream:consume` : voir
   [écrire un pilote](/fr/extend/driver).
 - **`EVENT_STREAM_TRANSPORT_DRIVER`** vaut `redis` par défaut, comme `RPC_DRIVER` vaut `http` : un
-  service qui oublie d'ajouter la bibliothèque `laravel-microservice-stream-transport-redis` refuse de
+  service qui oublie d'ajouter la bibliothèque `laravel-archipelago-stream-transport-redis` refuse de
   démarrer au lieu de perdre ses événements.
 - **`EVENT_STREAM_PUBLISHER_DRIVER=outbox`** écrit chaque événement dans l'outbox, dans la transaction
   de l'appelant, puis l'envoie juste après le commit ; `stream:publish` reprend ce qu'un processus mort
   a laissé ; `direct` l'envoie après le commit, sans outbox, et le
   perd si le processus s'arrête avant. Voir
   [ce que le paquet garantit](/fr/talk/events#ce-que-le-paquet-garantit). `outbox` vient de la
-  bibliothèque `laravel-microservice-stream-publisher-outbox`, avec ses réglages
+  bibliothèque `laravel-archipelago-stream-publisher-outbox`, avec ses réglages
   `EVENT_STREAM_PUBLISHER_OUTBOX_*` : un service qui l'oublie refuse de démarrer au lieu de perdre ses
   événements. Une valeur illisible de ces réglages empêche le service de démarrer, même s'il envoie
   avec `direct`, dès que la bibliothèque est enregistrée.
@@ -90,15 +96,15 @@ demande à la fois par le nom de l'opération suivi de `_SIZE` (`PULL_SIZE`, `RE
 ## Le fichier de configuration
 
 Le fournisseur du paquet lit les variables ci-dessus et celles du transport, dont le flux `default`,
-dans la section `Microservice`. Le fichier `src/config/microservice.rs` n'ajoute que ce qu'elles ne
+dans la section `Archipelago`. Le fichier `src/config/archipelago.rs` n'ajoute que ce qu'elles ne
 savent pas dire :
 
 ```rust
-// services/analytics/src/config/microservice.rs
+// services/analytics/src/config/archipelago.rs, l'adresse d'iam
 use laravel::config::{Config, Env};
-use laravel_microservice_rpc_http::RpcHttp;
+use laravel_archipelago_rpc_http::RpcHttp;
 
-pub fn microservice(config: &mut Config, env: &Env) {
+pub fn archipelago(config: &mut Config, env: &Env) {
     // l'adresse des services qu'analytics appelle : elle appartient au pilote HTTP
     config
         .section_mut::<RpcHttp>()
@@ -108,25 +114,25 @@ pub fn microservice(config: &mut Config, env: &Env) {
 
 ```rust
 // services/analytics/src/config/mod.rs, avec les autres fichiers de configuration
-pub mod microservice;
+pub mod archipelago;
 ```
 
 `configure()` le passe à `with_config`, qui s'exécute après le fournisseur du paquet :
 
 ```rust
-// services/analytics/src/app.rs
+// services/analytics/src/app.rs, la configuration
 use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
-use laravel_microservice::MicroserviceServiceProvider;
+use laravel_archipelago::ArchipelagoServiceProvider;
 
-use crate::config::microservice::microservice;
+use crate::config::archipelago::archipelago;
 
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_providers(|providers| {
-            providers.add(MicroserviceServiceProvider);
+            providers.add(ArchipelagoServiceProvider);
         })
-        .with_config(microservice)
+        .with_config(archipelago)
 }
 ```
 
@@ -140,19 +146,19 @@ Un flux se déclare avec son pilote, puis, au besoin, les options d'échec de se
 échec :
 
 ```rust
-// services/analytics/src/config/microservice.rs
+// services/analytics/src/config/archipelago.rs, avec des flux déclarés
 use laravel::config::{Config, Env};
 use laravel::time::ToSpan;
-use laravel_microservice::Microservice;
-use laravel_microservice::stream::{OnHandleFailure, Stream};
-use laravel_microservice_rpc_http::RpcHttp;
+use laravel_archipelago::Archipelago;
+use laravel_archipelago::stream::{OnHandleFailure, Stream};
+use laravel_archipelago_rpc_http::RpcHttp;
 
-pub fn microservice(config: &mut Config, env: &Env) {
+pub fn archipelago(config: &mut Config, env: &Env) {
     config
         .section_mut::<RpcHttp>()
         .service("iam", env.require::<String>("IAM_HOST"));
     config
-        .section_mut::<Microservice>()
+        .section_mut::<Archipelago>()
         .stream(
             "default",
             Stream::driver("redis")
@@ -199,11 +205,10 @@ transaction du handler, seulement si `reserved_at` est encore celui du processus
 reprise entre-temps, ce que le handler a écrit est annulé. La bibliothèque déclare elle-même la
 migration de sa table, et `migrate` ne la crée qu'avec `EVENT_STREAM_CONSUMER_DRIVER=inbox`.
 
-Champs de `event_stream_publications` : `id` (clé, nombre croissant donné par la base : l'ordre
+Champs de `event_stream_publications`, qui ne garde que les événements pas encore partis : une ligne
+envoyée en sort dans la même écriture. `id` (clé, nombre croissant donné par la base : l'ordre
 d'envoi), `event_id` (l'identifiant de l'événement, celui de l'enveloppe), `event_name`, `stream_name`,
-`envelope` (l'enveloppe entière, destinataires et en-têtes compris), `emitted_at`, `published_at` (vide
-tant que l'événement n'est pas parti), `stream_position` (la place que le serveur a donnée à
-l'événement, par exemple l'identifiant d'entrée Redis `1733130000000-0`), `held_by` (le processus qui
+`envelope` (l'enveloppe entière, destinataires et en-têtes compris), `emitted_at`, `held_by` (le processus qui
 envoie l'événement : celui qui l'a émis, ou un `stream:publish` qui l'a repris), `held_until` (la fin de
 sa tenue, prolongée à chaque essai ; passée, un `stream:publish` peut le reprendre). L'ordre d'envoi suit
 `id` plutôt qu'une date : deux instances n'ont jamais tout
@@ -214,7 +219,7 @@ envoie le flux, le *relais* du motif de l'outbox : un identifiant tiré à son d
 `iam:7f3a…` ; vide quand personne ne l'envoie), `expires_at` (l'heure où un autre relais peut le
 prendre s'il n'a pas été rendu, par exemple parce que le processus est mort).
 
-La bibliothèque `laravel-microservice-stream-publisher-outbox` déclare elle-même les migrations de ses tables, selon ces réglages : `migrate`
+La bibliothèque `laravel-archipelago-stream-publisher-outbox` déclare elle-même les migrations de ses tables, selon ces réglages : `migrate`
 ne crée que celles dont le service a besoin. `stream:publish` refuse de démarrer quand l'une d'elles
 manque, et demande de lancer `migrate`.
 

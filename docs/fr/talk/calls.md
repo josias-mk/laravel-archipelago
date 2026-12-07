@@ -23,7 +23,7 @@ passerelle            analytics                                   iam
 Le message est la question, avec les règles qui la vérifient avant qu'elle parte :
 
 ```rust
-// common/src/iam/rpc/mod.rs
+// common/src/iam/rpc/mod.rs, avec les autres messages
 mod grants;
 
 pub use grants::Grants;
@@ -32,7 +32,7 @@ pub use grants::Grants;
 ```rust
 // common/src/iam/rpc/grants.rs
 use laravel::validation::Validate;
-use laravel_microservice::rpc::Message;
+use laravel_archipelago::rpc::Message;
 use serde::{Deserialize, Serialize};
 
 // les permissions qu'un utilisateur tient de ses rôles
@@ -59,7 +59,7 @@ pub use iam_client::IamClient;
 ```rust
 // common/src/iam/services/iam_client.rs
 use laravel::time::ToSpan;
-use laravel_microservice::rpc;
+use laravel_archipelago::rpc;
 
 use crate::iam::rpc::Grants;
 
@@ -76,7 +76,7 @@ impl IamClient {
     }
 
     pub async fn forget_grants(user_id: i64) -> laravel::Result<()> {
-        rpc::forget(Self::grants_key(user_id)).await
+        rpc::forget(&Self::grants_key(user_id)).await
     }
 
     // une clé par utilisateur, qui garde toute sa liste
@@ -135,7 +135,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
 Une fonction marquée `#[answers]` répond au message qu'elle reçoit. Le paquet sert la route.
 
 ```rust
-// services/iam/src/rpc/mod.rs
+// services/iam/src/rpc/mod.rs, avec les autres réponses
 mod grants;
 ```
 
@@ -143,7 +143,7 @@ mod grants;
 // services/iam/src/rpc/grants.rs
 use common::iam::rpc::Grants;
 use laravel::db::{self, col};
-use laravel_microservice::rpc::answers;
+use laravel_archipelago::rpc::answers;
 
 #[answers]
 pub async fn grants(message: Grants) -> laravel::Result<Option<Vec<String>>> {
@@ -266,7 +266,9 @@ impl RequestGuard for TrustedIdentity {
     type User = UserShadow;
 
     async fn user(&self, request: &Request) -> laravel::Result<Option<UserShadow>> {
-        let secret = &laravel::config().section::<Gateway>().secret;
+        let config = laravel::config();
+        let gateway = config.section::<Gateway>();
+        let secret = &gateway.secret;
         let now = laravel::now().timestamp().as_second();
 
         let Some(id) = request.header("x-identity").and_then(|header| user_id(header, secret, now)) else {
@@ -350,7 +352,7 @@ pub mod signup;
 pub mod policies;
 ```
 
-La route protégée mène au contrôleur des [inscriptions notées](/fr/talk/events#analytics-note-chaque-inscription),
+La route protégée mène au contrôleur des [statistiques par heure](/fr/talk/events#analytics-calcule-ses-statistiques-par-heure),
 qui vérifie la permission avec `user.authorize(SignupPolicy::view_any, ())` :
 
 ```rust
@@ -431,7 +433,7 @@ l'ancienne. Ici, la version 2 ne demande que les permissions d'un service :
 ```rust
 // common/src/iam/rpc/grants_v2.rs
 use laravel::validation::Validate;
-use laravel_microservice::rpc::Message;
+use laravel_archipelago::rpc::Message;
 use serde::{Deserialize, Serialize};
 
 // la version 1 rendait les permissions de tous les services
@@ -446,7 +448,7 @@ pub struct GrantsV2 {
 ```
 
 ```rust
-// common/src/iam/rpc/mod.rs
+// common/src/iam/rpc/mod.rs, avec les autres messages
 mod grants;
 mod grants_v2;
 
@@ -493,11 +495,11 @@ signé avec le reste. L'intercepteur `RejectReplays`, fourni par le paquet, refu
 déjà vu l'identifiant :
 
 ```rust
-// laravel-microservice/src/rpc/reject_replays.rs   (fourni par le paquet)
+// laravel-archipelago/src/rpc/reject_replays.rs   (fourni par le paquet)
 use laravel::cache;
-use laravel::time::ToSpan;
 use serde_json::Value;
 
+use crate::Archipelago;
 use crate::rpc::{Call, Next, RpcInterceptor};
 
 pub struct RejectReplays;
@@ -510,8 +512,10 @@ impl RpcInterceptor for RejectReplays {
         let Some(id) = call.headers.get("call-id") else {
             laravel::abort!(403);
         };
-        // le double de RPC_HTTP_SIGNATURE_TTL : au-delà, la signature est déjà refusée
-        if !cache::add(format!("microservice:call-id:{id}"), true, 60.seconds()).await? {
+        // RPC_REJECT_REPLAYS_TIME : rpc-http refuse de démarrer s'il est plus court que le double de
+        // RPC_HTTP_SIGNATURE_TTL, la durée pendant laquelle une signature reste acceptée
+        let remembered = std::time::Duration::from(laravel::config().section::<Archipelago>().rpc_reject_replays_time);
+        if !cache::add(&format!("archipelago:call-id:{id}"), true, remembered).await? {
             laravel::abort!(403);
         }
 
@@ -528,16 +532,16 @@ instance passe. Comme il interroge ce cache à chaque appel reçu, il n'est pas 
 Pour toutes les réponses d'`iam` :
 
 ```rust
-// services/iam/src/app.rs
+// services/iam/src/app.rs, les intercepteurs
 use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
-use laravel_microservice::rpc::RejectReplays;
-use laravel_microservice::{MicroserviceServiceProvider, WithInterceptors};
+use laravel_archipelago::rpc::RejectReplays;
+use laravel_archipelago::{ArchipelagoServiceProvider, WithInterceptors};
 
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_providers(|providers| {
-            providers.add(MicroserviceServiceProvider);
+            providers.add(ArchipelagoServiceProvider);
         })
         .with_interceptors(|interceptors| {
             interceptors.rpc(|rpc| {
@@ -550,10 +554,10 @@ pub fn configure() -> ApplicationBuilder {
 Pour une seule réponse :
 
 ```rust
-// services/iam/src/rpc/grants.rs
+// services/iam/src/rpc/grants.rs, avec RejectReplays pour cette seule réponse
 use common::iam::rpc::Grants;
 use laravel::db::{self, col};
-use laravel_microservice::rpc::{RejectReplays, answers};
+use laravel_archipelago::rpc::{RejectReplays, answers};
 
 #[answers(interceptors = [RejectReplays])]
 pub async fn grants(message: Grants) -> laravel::Result<Option<Vec<String>>> {

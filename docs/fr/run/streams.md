@@ -25,38 +25,33 @@ tâches qui le concernent :
 ```rust
 // services/iam/src/console/mod.rs, avec les autres tâches
 use laravel::schedule::{self, Schedule};
-use laravel::time::{Dates, ToSpan};
 
 #[schedule::tasks]
 fn stream_maintenance(schedule: &mut Schedule) {
-    // avec EVENT_STREAM_PUBLISHER_DRIVER=outbox (le défaut)
-    schedule.command("stream:prune-publications").daily();
     // avec EVENT_STREAM_CONSUMER_DRIVER=inbox
     schedule.command("stream:prune-consumptions").daily();
     // avec des handlers en defer
     schedule.command("stream:flush-failures --hours=168").daily();
     // dans un seul service : iam ; analytics et notifications lisent le flux default.
-    // garde 7 jours pour stream:replay : schedule:run recalcule la date à chaque passage
-    let week_ago = laravel::now().minus(7.days()).datetime();
+    // garde 7 jours pour stream:replay
     schedule
-        .command(format!("stream:trim --until='{week_ago}' --services=analytics,notifications"))
+        .command("stream:trim --hours=168 --services=analytics,notifications")
         .daily();
 }
 ```
 
 | Commande | Ce qu'elle évite |
 |---|---|
-| `stream:prune-publications` | une outbox sans fin |
 | `stream:prune-consumptions` | une inbox sans fin |
 | `stream:flush-failures --hours=168` | des échecs gardés sans fin |
 | `stream:trim` | un flux qui remplit la mémoire de Redis |
 
-`stream:prune-publications` retire les anciennes lignes publiées, jamais celles dont l'envoi reste à faire.
+L'outbox ne demande aucune commande : une ligne envoyée en sort dans la même écriture.
 `stream:prune-consumptions` garde les lignes `EVENT_STREAM_CONSUMER_HANDLE_ONCE_TIME` (7 jours) :
 au-delà, un événement relu serait traité de nouveau. Avec `direct`, les traitements `handle_once`
 gardés par le transport expirent d'eux-mêmes après la même durée.
 `stream:trim` ne retire que ce que tous les services qui lisent le flux ont confirmé, et rien
-après `--until` : la date de la tâche garde 7 jours, ce que `stream:replay` peut relire. Redis ne connaît un service qu'à son premier
+après `--until` ou `--hours` (la date de la tâche, lue à chaque passage) : `--hours=168` garde 7 jours, ce que `stream:replay` peut relire. Redis ne connaît un service qu'à son premier
 `stream:consume` : `--services` nomme les services qui lisent le flux, et `stream:trim` ne retire rien
 tant que l'un d'eux ne l'a jamais lu.
 
@@ -67,7 +62,7 @@ règle s'applique. Les trois se règlent sur le handler, sinon sur la déclarati
 réglages du service :
 
 ```rust
-// services/analytics/src/handlers.rs
+// services/analytics/src/handlers/record_signup.rs, avec les réglages d'échec
 #[stream_handler(tries = 3, backoff = [10.seconds(), 1.minutes()], on_failure = defer)]
 pub async fn record_signup(event: UserRegistered) -> laravel::Result<()> {
     // …
@@ -87,9 +82,10 @@ l'ordre n'est pas garanti entre les processus. Les autres handlers de l'événem
 sont pas relancés : seul celui qui échoue est retenté. `stream:monitor` affiche combien de fois
 l'événement bloquant a été remis au service.
 
-Pendant qu'un handler tourne ou attend, `stream:consume` redit au transport, tous les tiers de
-`EVENT_STREAM_CONSUMER_TAKEOVER_TIME`, qu'il tient encore l'événement. S'il n'y arrive pas pendant deux
-tiers de ce délai, par exemple coupé de Redis, il arrête lui-même le handler : un autre processus ne
+Pendant qu'un handler tourne ou attend, `stream:consume` redit au transport, toutes les
+`EVENT_STREAM_CONSUMER_HEARTBEAT_TIME` (20 s), qu'il tient encore l'événement. S'il n'y arrive pas
+jusqu'à ce qu'il reste moins de cet intervalle avant `EVENT_STREAM_CONSUMER_TAKEOVER_TIME` (60 s, soit
+40 s par défaut), par exemple coupé de Redis, il arrête lui-même le handler : un autre processus ne
 reprend l'événement qu'au bout du délai entier, et les deux ne tournent jamais en même temps.
 
 ### Avec `defer`

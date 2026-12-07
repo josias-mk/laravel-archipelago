@@ -27,7 +27,7 @@ sans la réponse. `analytics` demande à `iam` qui est derrière une demande ava
 ## Un événement
 
 Utilisez-le quand vous n'attendez aucun résultat et n'avez pas à savoir qui réagit. `iam` annonce
-qu'un utilisateur s'est inscrit ; `notifications` lui écrit et `analytics` compte l'inscription.
+qu'un utilisateur s'est inscrit ; `notifications` lui écrit et `analytics` en garde une ligne.
 
 - L'annonceur continue sans attendre. Ajouter un service qui réagit ne le change pas.
 - La réaction arrive après, parfois bien après si le service qui écoute est arrêté. Elle n'est pas

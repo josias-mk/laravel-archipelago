@@ -25,7 +25,7 @@ use laravel::auth::{Authenticatable, RememberToken};
 use laravel::hash::PasswordHash;
 use laravel::model::model;
 use laravel::time::Timestamp;
-use laravel_microservice::shadow::shadowed;
+use laravel_archipelago::shadow::shadowed;
 
 #[shadowed(UserShadow)]
 #[model]
@@ -67,7 +67,7 @@ use laravel::auth::Authenticatable;
 use laravel::hash::PasswordHash;
 use laravel::model::model;
 use laravel::time::Timestamp;
-use laravel_microservice::shadow::shadow;
+use laravel_archipelago::shadow::shadow;
 
 #[shadow(service = "iam", source = "users", migrations = "src/iam/database/shadows/users")]
 #[model(table = "iam_users")]
@@ -76,6 +76,7 @@ pub struct UserShadow {
     pub name: String,
     pub email: String,
     pub locale: String,
+    pub email_verified_at: Option<Timestamp>,
     // la date de la source : une annonce plus ancienne que la ligne gardée est ignorée
     pub updated_at: Timestamp,
 }
@@ -113,6 +114,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.string("name");
             table.string("email");
             table.string("locale");
+            table.timestamp("email_verified_at").nullable();
             table.timestamp("updated_at");
         })
         .await
@@ -125,14 +127,14 @@ Une ligne dans son [fichier de configuration](/fr/reference/configuration#le-fic
 suffit. `laravel migrate` crée alors la table, et `stream:consume` la tient à jour.
 
 ```rust
-// services/notifications/src/config/microservice.rs
+// services/notifications/src/config/archipelago.rs
 use common::iam::shadows::UserShadow;
 use laravel::config::{Config, Env};
-use laravel_microservice::Microservice;
+use laravel_archipelago::Archipelago;
 
-pub fn microservice(config: &mut Config, _env: &Env) {
+pub fn archipelago(config: &mut Config, _env: &Env) {
     // notifications garde la copie des utilisateurs d'iam
-    config.section_mut::<Microservice>().keep::<UserShadow>();
+    config.section_mut::<Archipelago>().keep::<UserShadow>();
 }
 ```
 
@@ -234,7 +236,7 @@ pub use mail_sent::MailSent;
 
 ```rust
 // common/src/notifications/events/mail_sent.rs
-use laravel_microservice::stream::Event;
+use laravel_archipelago::stream::Event;
 use serde::{Deserialize, Serialize};
 
 #[derive(Event, Clone, Serialize, Deserialize)]
@@ -253,7 +255,7 @@ use common::iam::shadows::UserShadow;
 use common::notifications::events::MailSent;
 use laravel::model::create;
 use laravel::{db, mail};
-use laravel_microservice::stream::{Event, stream_handler};
+use laravel_archipelago::stream::{Event, stream_handler};
 
 use crate::mail::Welcome;
 use crate::models::Notification;
@@ -261,7 +263,7 @@ use crate::models::Notification;
 // sa table accepte une seconde ligne pour Ada : une seconde livraison est écartée
 #[stream_handler(handle_once)]
 pub async fn send_welcome(event: UserRegistered) -> laravel::Result<()> {
-    let user = UserShadow::find_or_fail(event.id).await?;
+    let user = UserShadow::find_or_fail(event.user_id).await?;
 
     // la ligne, le mail en file et l'annonce partent ensemble, ou rien ne part
     db::transaction(async |_tx| {
@@ -326,12 +328,13 @@ et la date du retrait.
 
 Par défaut, `keep::<UserShadow>()` garde tout. Un service qui veut garder la copie autrement écrit un
 `Keeper` : il reprend `UserShadow` (ses champs, sa table, sa migration) et ne redéfinit que ce qu'il
-change. `notifications` n'écrit qu'aux adresses vérifiées :
+change. Un service qui n'écrit qu'aux adresses vérifiées le ferait ainsi (`notifications`, dans
+l'exemple, garde tout avec `keep::<UserShadow>()`) :
 
 ```rust
 // services/notifications/src/shadows/mailable_users.rs
 use common::iam::shadows::UserShadow;
-use laravel_microservice::shadow::Keeper;
+use laravel_archipelago::shadow::Keeper;
 
 // la copie des utilisateurs d'iam, réduite à ceux qui peuvent recevoir un mail
 pub struct MailableUsers;
@@ -346,14 +349,14 @@ impl Keeper for MailableUsers {
 ```
 
 ```rust
-// services/notifications/src/config/microservice.rs
+// services/notifications/src/config/archipelago.rs, avec ce Keeper à la place de UserShadow
 use laravel::config::{Config, Env};
-use laravel_microservice::Microservice;
+use laravel_archipelago::Archipelago;
 
 use crate::shadows::mailable_users::MailableUsers;
 
-pub fn microservice(config: &mut Config, _env: &Env) {
-    config.section_mut::<Microservice>().keep::<MailableUsers>();
+pub fn archipelago(config: &mut Config, _env: &Env) {
+    config.section_mut::<Archipelago>().keep::<MailableUsers>();
 }
 ```
 
@@ -363,7 +366,7 @@ pub fn microservice(config: &mut Config, _env: &Env) {
 | `should_be_shadowed(row) -> bool` | garder ou non la ligne ; une ligne refusée n'est jamais écrite, et quitte la copie si elle y était | tout garder |
 | `before_sync(row, previous)` | calculer avant l'écriture ce que la source n'annonce pas ; `previous` est la ligne gardée | ne rien changer |
 
-Pour cet exemple, `UserShadow` doit avoir le champ `email_verified_at`, que `User` a déjà.
+`UserShadow` a pour cela le champ `email_verified_at`, que `User` a aussi.
 
 ## Réagir quand la copie change
 
@@ -405,7 +408,7 @@ beaucoup peut les retarder ; la copie se place alors sur un flux à part :
 `#[shadow(service = "iam", source = "users", stream = "shadows", migrations = …)]`. Le propriétaire et
 ceux qui gardent la copie lisent la même déclaration. Ce flux se déclare, dans le
 [fichier de configuration](/fr/reference/configuration#le-fichier-de-configuration), chez `iam` et chez
-ceux qui gardent la copie, par `microservice.stream("shadows", Stream::driver("redis"))` ; ceux-ci
+ceux qui gardent la copie, par `archipelago.stream("shadows", Stream::driver("redis"))` ; ceux-ci
 lancent un second consommateur :
 
 ```shell

@@ -19,8 +19,8 @@ Les migrations passent avant le démarrage : `./notifications migrate --force`.
 
 - **`RPC_SECRET`** : un service qui a un autre secret voit tous ses appels refusés.
 - **`GATEWAY_SECRET`** : la passerelle signe, les services vérifient.
-- **`SHARED_REDIS_URL`** : le flux y circule, et le propriétaire d'une donnée y efface les réponses
-  que les autres gardent.
+- **`EVENT_STREAM_TRANSPORT_REDIS_URL`** : le flux y circule.
+- **`RPC_CACHE_URL`** : le propriétaire d'une donnée y efface les réponses que les autres gardent.
 
 ## Ce qui doit rester séparé
 

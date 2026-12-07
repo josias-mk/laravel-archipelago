@@ -1,3 +1,3 @@
-# Laravel Microservice
+# Laravel Archipelago
 
 [Lire la documentation](/fr/)

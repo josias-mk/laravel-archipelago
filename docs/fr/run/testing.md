@@ -10,14 +10,15 @@ les siennes. Le paquet permet de remplacer le flux et les autres services.
 
 ```rust
 // services/analytics/tests/signups.rs
-use app::models::Signup;
+use app::models::{Mail, Signup};
 use common::iam::events::UserRegistered;
+use common::notifications::events::MailSent;
 use laravel::testing::prelude::*;
-use laravel_microservice::testing::streams;
+use laravel_archipelago::testing::streams;
 
 #[laravel::test]
 async fn a_registration_is_noted_once(_app: Application) -> laravel::Result<()> {
-    let envelope = streams::envelope(&UserRegistered { id: 42 })?;
+    let envelope = streams::envelope(&UserRegistered { user_id: 42 })?;
 
     streams::receive(&envelope).await?;
     streams::receive(&envelope).await?;
@@ -26,9 +27,22 @@ async fn a_registration_is_noted_once(_app: Application) -> laravel::Result<()> 
 
     Ok(())
 }
+
+#[laravel::test]
+async fn a_mail_is_noted_once(_app: Application) -> laravel::Result<()> {
+    let envelope = streams::envelope(&MailSent { notification_id: 1, user_id: 42, kind: "welcome".to_owned() })?;
+
+    streams::receive(&envelope).await?;
+    streams::receive(&envelope).await?;
+
+    assert_eq!(Mail::query().count().await?, 1);
+
+    Ok(())
+}
 ```
 
-La table de `record_signup` refuse une seconde ligne pour Ada : la seconde remise n'ajoute rien.
+La table de `record_signup` refuse une seconde ligne pour Ada, et celle de `record_mail` une seconde
+ligne pour le même mail : la seconde remise n'ajoute rien.
 
 ## Un événement émis
 
@@ -36,7 +50,7 @@ La table de `record_signup` refuse une seconde ligne pour Ada : la seconde remis
 // services/iam/tests/registration.rs
 use common::iam::events::UserRegistered;
 use laravel::testing::prelude::*;
-use laravel_microservice::testing::streams;
+use laravel_archipelago::testing::streams;
 use serde_json::json;
 
 #[laravel::test]
@@ -48,7 +62,7 @@ async fn registering_announces_the_user(app: Application) {
         .await
         .assert_created();
 
-    streams.assert_emitted_where::<UserRegistered>(|event| event.id > 0);
+    streams.assert_emitted_where::<UserRegistered>(|event| event.user_id > 0);
 }
 ```
 
@@ -64,11 +78,13 @@ il les note à la validation de la transaction, et jamais si elle est annulée. 
 // services/analytics/tests/authentication.rs
 use common::foundation::auth;
 use common::foundation::config::Gateway;
+use common::iam::events::UserRegistered;
 use common::iam::rpc::Grants;
 use common::iam::shadows::UserShadow;
-use laravel::model::create;
+use common::notifications::events::MailSent;
 use laravel::testing::prelude::*;
-use laravel_microservice::testing::rpc;
+use laravel_archipelago::testing::{rpc, shadows, streams};
+use serde_json::{Value, json};
 
 fn identity(app: &Application, id: i64) -> laravel::Result<String> {
     let expires_at = laravel::now().timestamp().as_second() + 60;
@@ -85,11 +101,21 @@ fn grants(message: &Grants) -> Option<Vec<String>> {
     })
 }
 
+// iam annonce Ada et Bob : le paquet les écrit dans la copie, comme en production
+async fn announced_users() -> laravel::Result<()> {
+    for (id, name, email, locale) in [(42, "Ada", "ada@example.com", "fr"), (7, "Bob", "bob@example.com", "en")] {
+        let user: UserShadow = serde_json::from_value(json!({
+            "id": id, "name": name, "email": email, "locale": locale, "updated_at": laravel::now().timestamp(),
+        }))?;
+        shadows::announce(user).await?;
+    }
+
+    Ok(())
+}
+
 #[laravel::test]
 async fn only_a_user_with_the_permission_reads_the_metrics(app: Application) -> laravel::Result<()> {
-    create!(UserShadow { id: 42, name: "Ada", email: "ada@example.com", locale: "fr" }).await?;
-    create!(UserShadow { id: 7, name: "Bob", email: "bob@example.com", locale: "en" }).await?;
-
+    announced_users().await?;
     let calls = rpc::fake().await;
     calls.answer::<Grants>(grants);
 
@@ -114,7 +140,50 @@ async fn without_identity_iam_is_not_asked(app: Application) {
 
     calls.assert_nothing_sent();
 }
+
+#[laravel::test]
+async fn the_metrics_read_what_compute_wrote(app: Application) -> laravel::Result<()> {
+    announced_users().await?;
+    let calls = rpc::fake().await;
+    calls.answer::<Grants>(grants);
+    streams::receive(&streams::envelope(&UserRegistered { user_id: 42 })?).await?;
+    streams::receive(&streams::envelope(&UserRegistered { user_id: 7 })?).await?;
+    streams::receive(&streams::envelope(&MailSent { notification_id: 1, user_id: 42, kind: "welcome".to_owned() })?).await?;
+
+    // sans analytics:compute, rien n'est lu
+    let before: Value = app
+        .get("/api/v1/metrics")
+        .header("x-identity", identity(&app, 42)?)
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(before["hours"].as_array().map(Vec::len), Some(0));
+
+    // un jour calculé deux fois finit pareil
+    app.command("analytics:compute").await.assert_successful();
+    app.command("analytics:compute").await.assert_successful();
+
+    let body: Value = app
+        .get("/api/v1/metrics")
+        .header("x-identity", identity(&app, 42)?)
+        .await
+        .assert_ok()
+        .json();
+
+    // les trois lignes viennent d'être écrites : elles tombent dans la même heure
+    let hours = body["hours"].as_array().expect("hours");
+    assert_eq!(hours.len(), 1);
+    assert_eq!(
+        (hours[0]["signups"].as_i64(), hours[0]["mails"].as_i64(), hours[0]["users_total"].as_i64()),
+        (Some(2), Some(1), Some(2))
+    );
+
+    Ok(())
+}
 ```
+
+`shadows::announce` envoie l'annonce comme `iam` : le paquet l'écrit dans la copie, par le `Keeper` du
+service. Un test ne peut pas écrire la copie lui-même, qui refuse toute écriture sauf celle du paquet.
 
 ```rust
 // services/analytics/src/lib.rs, rendre la configuration visible des tests
@@ -138,8 +207,8 @@ rpc::send(Grants { user_id: 42 })   ──────►   grants(&Grants { use
   oublié ne passe pas inaperçu.
 - `assert_sent`, `assert_not_sent`, `assert_sent_count` et `assert_nothing_sent` vérifient ce qui
   a été envoyé ; `sent()` rend les appels envoyés, avec leurs en-têtes.
-- Une réponse gardée avec `.remember` va où `RPC_CACHE_CONNECTION` le dit. Mettez
-  `("RPC_CACHE_CONNECTION", "memory")` dans `src/testing.rs`, à côté de `CACHE_STORE` : chaque
+- Une réponse gardée avec `.remember` va où `RPC_CACHE_DRIVER` le dit. Mettez
+  `("RPC_CACHE_DRIVER", "memory")` dans `src/testing.rs`, à côté de `CACHE_STORE` : chaque
   test démarre sans réponse gardée, comme son cache.
 
 `answer` accepte aussi une réponse fixe, une suite de réponses données dans l'ordre, ou un service

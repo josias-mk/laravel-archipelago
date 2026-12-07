@@ -20,7 +20,6 @@ En développement, lancez-les avec `laravel <commande>` ; en production, avec le
 | `stream:flush-failures` | efface les échecs |
 | `stream:list-publications` | avec `outbox` : liste les événements pas encore envoyés, et le processus qui tient chacun |
 | `stream:forget-publication <identifiant>` | avec `outbox` : renonce à envoyer cet événement |
-| `stream:prune-publications [--days=7]` | avec `outbox` : retire de l'outbox les lignes envoyées depuis plus de 7 jours |
 | `stream:prune-consumptions [--days]` | avec `inbox` : retire les lignes traitées ou abandonnées depuis plus de `EVENT_STREAM_CONSUMER_HANDLE_ONCE_TIME` (7 jours) |
 
 Une commande qui agit sur le flux lui-même s'appelle `stream:{verbe}` ; une commande qui agit sur ce que
@@ -29,10 +28,10 @@ le service garde du flux s'appelle `stream:{verbe}-{objet}`.
 | Option | Commandes |
 |---|---|
 | `--stream` | `consume`, `skip`, `monitor`, `replay`, `trim`, `export`, `import`, et les quatre commandes des échecs : `default` quand elle manque |
-| `--days` | `prune-publications` (7 par défaut), `prune-consumptions` (`EVENT_STREAM_CONSUMER_HANDLE_ONCE_TIME` par défaut) |
+| `--days` | `prune-consumptions` (`EVENT_STREAM_CONSUMER_HANDLE_ONCE_TIME` par défaut) |
 | `--event` | `retry-failures` : seulement les échecs des événements de ce nom |
 | `--handler` | `retry-failures`, `forget-failure` : seulement les échecs de ce handler |
-| `--hours` | `flush-failures` : seulement les échecs de plus de tant d'heures |
+| `--hours` | `flush-failures` : seulement les échecs de plus de tant d'heures ; `trim` : retire jusqu'à tant d'heures avant l'exécution, sans `--until` |
 | `--since` | `replay`, `export`, `import` |
 | `--until` | `replay`, `skip`, `trim`, `export`, `import` |
 | `--where` | `replay`, `export`, `import` |
@@ -45,8 +44,8 @@ le service garde du flux s'appelle `stream:{verbe}-{objet}`.
 Rust, ou un identifiant d'entrée du flux (`1733130000000-0`) : l'identifiant vise un événement précis.
 
 Les commandes marquées « avec `outbox` » viennent de la bibliothèque
-`laravel-microservice-stream-publisher-outbox`, celles marquées « avec `inbox` » de
-`laravel-microservice-stream-consumer-inbox`. Aucune ne relance un envoi : le processus qui tient
+`laravel-archipelago-stream-publisher-outbox`, celles marquées « avec `inbox` » de
+`laravel-archipelago-stream-consumer-inbox`. Aucune ne relance un envoi : le processus qui tient
 l'événement réessaie lui-même un envoi raté, après les attentes de
 `EVENT_STREAM_PUBLISHER_OUTBOX_BACKOFF_TIMES`.
 
@@ -67,5 +66,5 @@ gardés par le transport ; avec `inbox`, dans la table du service.
 | `shadows:want --sources=users` | le service qui garde | redemande les lignes |
 | `shadows:announce users --keepers=notifications` | le propriétaire | renvoie les lignes |
 
-`shadows:want` émet l'événement `microservice.shadow.wanted` ; le propriétaire répond par des
-`microservice.shadow.changed`.
+`shadows:want` émet l'événement `archipelago.shadow.wanted` ; le propriétaire répond par des
+`archipelago.shadow.changed`.

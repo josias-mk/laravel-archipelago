@@ -1,11 +1,11 @@
 # Appels en HTTP
 
-`laravel-microservice-rpc-http` envoie les appels d'un service et sert une adresse pour chaque message
+`laravel-archipelago-rpc-http` envoie les appels d'un service et sert une adresse pour chaque message
 auquel il répond. Il s'enregistre sous le nom `http`. Un autre système se branche par son propre
 pilote : voir [écrire un pilote](/fr/extend/driver).
 
 ```toml
-laravel-microservice-rpc-http = "0.1"
+laravel-archipelago-rpc-http = "0.1"
 ```
 
 ## Réglages
