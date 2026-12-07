@@ -1,0 +1,27 @@
+# Only the services' /{service}/api routes are routed: the RPC routes ({service}/rpc/…) stay inside.
+http:
+  routers:
+    # Registration and login: no identity yet.
+    iam:
+      rule: Method(`POST`) && (Path(`/iam/api/v1/register`) || Path(`/iam/api/v1/login`))
+      middlewares: [strip-iam]
+      service: iam
+    analytics:
+      rule: PathPrefix(`/analytics/api`)
+      middlewares: [auth, strip-analytics]
+      service: analytics
+    notifications:
+      rule: PathPrefix(`/notifications/api`)
+      middlewares: [auth, strip-notifications]
+      service: notifications
+
+  services:
+    iam:
+      loadBalancer:
+        servers: [{ url: "http://127.0.0.1:8001" }]
+    notifications:
+      loadBalancer:
+        servers: [{ url: "http://127.0.0.1:8002" }]
+    analytics:
+      loadBalancer:
+        servers: [{ url: "http://127.0.0.1:8003" }]

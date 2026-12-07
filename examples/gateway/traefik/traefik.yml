@@ -1,0 +1,15 @@
+# Traefik's static configuration: where clients come in, where the routes are, which plugin loads.
+entryPoints:
+  web:
+    address: ":8000"
+
+providers:
+  file:
+    # Every file of dynamic/: the routes, the middlewares.
+    directory: ./dynamic
+
+experimental:
+  localPlugins:
+    # gateway/plugins/auth, under plugins-local/src/github.com/acme/gatewayauth
+    auth:
+      moduleName: github.com/acme/gatewayauth

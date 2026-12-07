@@ -1,0 +1,20 @@
+# The middlewares the routers use. `auth` is the plugin of gateway/plugins/auth.
+http:
+  middlewares:
+    auth:
+      plugin:
+        auth:
+          # iam's RPC: the message FindUserByToken, signed with the secret every service shares
+          rpc: {{ env "IAM_HOST" | default "http://127.0.0.1:8001" | quote }}
+          rpcSecret: {{ env "RPC_SECRET" | quote }}
+          gatewaySecret: {{ env "GATEWAY_SECRET" | quote }}
+    # a service serves /api/v1/..., without its name
+    strip-iam:
+      stripPrefix:
+        prefixes: ["/iam"]
+    strip-notifications:
+      stripPrefix:
+        prefixes: ["/notifications"]
+    strip-analytics:
+      stripPrefix:
+        prefixes: ["/analytics"]

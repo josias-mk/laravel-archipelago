@@ -1,0 +1,15 @@
+[workspace]
+members = ["common", "services/iam", "services/notifications", "services/analytics"]
+resolver = "3"
+
+# the examples take the package from this repository, as they will from crates.io once it's published
+[patch.crates-io]
+laravel-archipelago = { path = "../crates/laravel-archipelago" }
+laravel-archipelago-macros = { path = "../macros/laravel-archipelago-macros" }
+laravel-archipelago-rpc-http = { path = "../crates/laravel-archipelago-rpc-http" }
+laravel-archipelago-stream-transport-redis = { path = "../crates/laravel-archipelago-stream-transport-redis" }
+laravel-archipelago-stream-publisher-outbox = { path = "../crates/laravel-archipelago-stream-publisher-outbox" }
+laravel-archipelago-stream-consumer-inbox = { path = "../crates/laravel-archipelago-stream-consumer-inbox" }
+
+[profile.dev]
+debug = "line-tables-only"
