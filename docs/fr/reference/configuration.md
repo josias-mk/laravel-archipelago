@@ -128,7 +128,7 @@ pub fn configure() -> ApplicationBuilder {
 
 | Méthode | Ce qu'elle déclare |
 |---|---|
-| `keep::<Copie>()` | une [copie](/fr/talk/copies) que ce service garde |
+| `keep::<Copie>()` | une [copie](/fr/talk/copies) que ce service garde : la copie elle-même, ou un `Keeper` du service qui la garde autrement |
 | `stream(nom, Stream::driver(…))` | un flux en plus du flux `default`, ou `default` avec un autre pilote ou d'autres options |
 
 Un flux se déclare avec son pilote, puis, au besoin, les options d'échec de ses handlers. Chez

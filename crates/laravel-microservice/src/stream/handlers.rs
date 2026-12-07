@@ -130,7 +130,44 @@ pub(crate) async fn run(handler: &__Handler, envelope: &Envelope, service: &str)
         )));
     }
 
-    (handler.handle)(envelope.payload.clone(), envelope.version).await
+    EMITTER
+        .scope(envelope.emitter.clone(), (handler.handle)(envelope.payload.clone(), envelope.version))
+        .await
+}
+
+tokio::task_local! {
+    // the service that emitted the event under way: a copy is written only from its owner's announcements
+    static EMITTER: String;
+}
+
+fn emitter() -> String {
+    EMITTER.try_with(Clone::clone).unwrap_or_default()
+}
+
+// the package's handlers of the copies, run by every service: they do nothing for a service that keeps no copy
+// of the source, or owns no source wanted
+inventory::submit! {
+    __Handler {
+        crate_name: env!("CARGO_CRATE_NAME"),
+        event: crate::shadow::CHANGED,
+        version: 1,
+        function: || "laravel_microservice::shadow::changed",
+        options: HandlerOptions::default,
+        interceptors: Vec::new,
+        handle: |payload, _| Box::pin(async move { crate::shadow::changed(payload, &emitter()).await }),
+    }
+}
+
+inventory::submit! {
+    __Handler {
+        crate_name: env!("CARGO_CRATE_NAME"),
+        event: crate::shadow::WANTED,
+        version: 1,
+        function: || "laravel_microservice::shadow::wanted",
+        options: HandlerOptions::default,
+        interceptors: Vec::new,
+        handle: |payload, _| Box::pin(crate::shadow::wanted(payload)),
+    }
 }
 
 #[doc(hidden)]

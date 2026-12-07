@@ -15,17 +15,19 @@ iam : un utilisateur est enregistré ou supprimé
 
 ## iam désigne ce qui sort
 
-Rien n'est copié sans être nommé. Le mot de passe et les jetons restent chez `iam`.
+Rien n'est copié sans être nommé : `iam` annonce les colonnes de la copie, et seulement elles. Le mot de
+passe et les jetons restent chez `iam`.
 
 ```rust
 // services/iam/src/models/user.rs
+use common::iam::shadows::UserShadow;
 use laravel::auth::{Authenticatable, RememberToken};
 use laravel::hash::PasswordHash;
 use laravel::model::model;
 use laravel::time::Timestamp;
 use laravel_microservice::shadow::shadowed;
 
-#[shadowed(name, email, locale)]
+#[shadowed(UserShadow)]
 #[model]
 #[derive(Authenticatable)]
 pub struct User {
@@ -44,7 +46,9 @@ pub struct User {
 }
 ```
 
-Chaque écriture qui change une colonne désignée est annoncée, dans la transaction qui l'écrit.
+Chaque écriture d'un `User` qui change une colonne de la copie est annoncée, dans la transaction qui
+l'écrit : `#[shadowed]` écoute `Created`, `Updated` et `Deleted<User>` de Laravel Rust, avec
+`#[listener(at_dispatch)]`. Une colonne de la copie absente de `User` empêche `iam` de démarrer.
 
 ## La forme de la copie
 
@@ -62,6 +66,7 @@ pub use user_shadow::UserShadow;
 use laravel::auth::Authenticatable;
 use laravel::hash::PasswordHash;
 use laravel::model::model;
+use laravel::time::Timestamp;
 use laravel_microservice::shadow::shadow;
 
 #[shadow(service = "iam", source = "users", migrations = "src/iam/database/shadows/users")]
@@ -71,6 +76,8 @@ pub struct UserShadow {
     pub name: String,
     pub email: String,
     pub locale: String,
+    // la date de la source : une annonce plus ancienne que la ligne gardée est ignorée
+    pub updated_at: Timestamp,
 }
 
 // l'utilisateur d'une demande : il s'est identifié chez iam, il n'a ici ni mot de passe ni jeton
@@ -106,6 +113,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.string("name");
             table.string("email");
             table.string("locale");
+            table.timestamp("updated_at");
         })
         .await
 }
@@ -304,24 +312,79 @@ l'inscription, dans la même transaction et sur le même flux.
 
 ## Suppressions et retards
 
-Un utilisateur supprimé chez `iam` est retiré de la copie. Le paquet retient la date du retrait, pour
-qu'une annonce plus ancienne arrivée ensuite ne le fasse pas réapparaître.
+Chaque ligne a une version, que le paquet compare : une annonce plus ancienne que la ligne gardée est
+ignorée. Par défaut, la version est `updated_at`, la date de la source que la copie garde ; une copie
+sans `updated_at` n'a pas de version, et c'est alors la dernière annonce reçue qui gagne.
 
-De la même façon, une annonce plus ancienne que la ligne présente est ignorée. La comparaison porte
-sur la date de modification : un modèle sans `updated_at` n'en annonce pas, et c'est alors la
-dernière annonce reçue qui gagne.
+Un utilisateur supprimé chez `iam` est retiré de la copie. Laravel Rust n'ayant pas de suppression
+logique, le paquet retient la date du retrait dans une table à lui, `shadow_removals`, créée par
+`migrate` chez un service qui garde une copie : une annonce plus ancienne que le retrait ne fait pas
+réapparaître la ligne. Pour une suppression, la version est la plus récente des deux dates, `updated_at`
+et la date du retrait.
 
 ## Ne garder qu'une partie
 
-Le service qui garde la copie peut écarter des lignes ou calculer une valeur avant l'écriture, en
-enchaînant des fonctions à `keep` :
+Par défaut, `keep::<UserShadow>()` garde tout. Un service qui veut garder la copie autrement écrit un
+`Keeper` : il reprend `UserShadow` (ses champs, sa table, sa migration) et ne redéfinit que ce qu'il
+change. `notifications` n'écrit qu'aux adresses vérifiées :
 
-| Méthode | Fonction attendue | Effet |
+```rust
+// services/notifications/src/shadows/mailable_users.rs
+use common::iam::shadows::UserShadow;
+use laravel_microservice::shadow::Keeper;
+
+// la copie des utilisateurs d'iam, réduite à ceux qui peuvent recevoir un mail
+pub struct MailableUsers;
+
+impl Keeper for MailableUsers {
+    type Shadow = UserShadow;
+
+    fn should_be_shadowed(user: &UserShadow) -> bool {
+        user.email_verified_at.is_some()
+    }
+}
+```
+
+```rust
+// services/notifications/src/config/microservice.rs
+use laravel::config::{Config, Env};
+use laravel_microservice::Microservice;
+
+use crate::shadows::mailable_users::MailableUsers;
+
+pub fn microservice(config: &mut Config, _env: &Env) {
+    config.section_mut::<Microservice>().keep::<MailableUsers>();
+}
+```
+
+| Méthode de `Keeper` | Rôle | Par défaut |
 |---|---|---|
-| `only` | `fn(&UserShadow) -> bool` | écarte les lignes refusées |
-| `before_sync` | `fn(&mut UserShadow)` | modifie la ligne avant l'écriture |
+| `version(row) -> Option<i64>` | la version de la ligne | `updated_at` en millisecondes, si la copie l'a |
+| `should_be_shadowed(row) -> bool` | garder ou non la ligne ; une ligne refusée n'est jamais écrite, et quitte la copie si elle y était | tout garder |
+| `before_sync(row, previous)` | calculer avant l'écriture ce que la source n'annonce pas ; `previous` est la ligne gardée | ne rien changer |
 
-Une ligne que `only` refuse n'est jamais écrite, et quitte la copie si elle y était.
+Pour cet exemple, `UserShadow` doit avoir le champ `email_verified_at`, que `User` a déjà.
+
+## Réagir quand la copie change
+
+Le paquet écrit la copie par des écritures de modèle : Laravel Rust lance alors `Created`, `Updated` et
+`Deleted<UserShadow>`, qu'un `#[listener]` du service écoute comme pour n'importe quel modèle.
+
+```rust
+// services/notifications/src/listeners/address_changed.rs
+use common::iam::shadows::UserShadow;
+use laravel::event::{Event, listener};
+use laravel::model::Updated;
+
+#[listener]
+pub async fn address_changed(event: Event<Updated<UserShadow>>) -> laravel::Result<()> {
+    if event.changes.has(UserShadow::email) {
+        tracing::info!(user_id = event.model.id, "the address of a user changed at iam");
+    }
+
+    Ok(())
+}
+```
 
 ## Remplir et réparer
 
@@ -338,8 +401,9 @@ mêmes commandes règlent les deux cas :
 ## Une source sur son propre flux
 
 Par défaut, une copie voyage sur le flux `default`, avec les autres événements. Une table qui change
-beaucoup peut les retarder ; `iam` la place alors sur un flux à part en écrivant
-`#[shadowed(name, email, locale, stream = "shadows")]`. Ce flux se déclare, dans le
+beaucoup peut les retarder ; la copie se place alors sur un flux à part :
+`#[shadow(service = "iam", source = "users", stream = "shadows", migrations = …)]`. Le propriétaire et
+ceux qui gardent la copie lisent la même déclaration. Ce flux se déclare, dans le
 [fichier de configuration](/fr/reference/configuration#le-fichier-de-configuration), chez `iam` et chez
 ceux qui gardent la copie, par `microservice.stream("shadows", Stream::driver("redis"))` ; ceux-ci
 lancent un second consommateur :

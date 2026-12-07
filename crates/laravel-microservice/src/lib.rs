@@ -3,6 +3,7 @@ mod console;
 mod foundation;
 mod sync;
 pub mod rpc;
+pub mod shadow;
 pub mod stream;
 pub mod testing;
 pub mod wait;
@@ -13,6 +14,7 @@ pub use foundation::{Interceptors, WithInterceptors};
 
 #[doc(hidden)]
 pub mod __private {
+    pub use futures_util::future::BoxFuture;
     pub use inventory;
     pub use laravel::time::{ExactDuration, ToSpan};
     pub use serde_json;

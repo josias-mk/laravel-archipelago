@@ -5,6 +5,7 @@ use std::str::FromStr;
 use laravel::config::Section;
 use laravel::time::ExactDuration;
 
+use crate::shadow::{Keeper, Kept};
 use crate::stream::{HandlerOptions, OnHandleFailure, Stream};
 use crate::wait::Backoff;
 
@@ -49,9 +50,22 @@ pub struct Microservice {
     pub archive_driver: String,
     handler_crates: BTreeSet<String>,
     streams: BTreeMap<String, Stream>,
+    kept: Vec<Kept>,
 }
 
 impl Microservice {
+    // a copy of another service's rows this service keeps: `keep::<UserShadow>()` keeps all of it; a keeper of
+    // the service's own, such as `keep::<MailableUsers>()`, redefines what it keeps
+    pub fn keep<K: Keeper>(&mut self) -> &mut Self {
+        self.kept.push(Kept::of::<K>());
+
+        self
+    }
+
+    pub(crate) fn kept(&self) -> &[Kept] {
+        &self.kept
+    }
+
     // a stream besides `default`, or `default` with another driver or other failure options
     pub fn stream(&mut self, name: impl Into<String>, stream: Stream) -> &mut Self {
         self.streams.insert(name.into(), stream);
@@ -99,8 +113,9 @@ impl Microservice {
         self
     }
 
+    // the package's own handlers, such as the one that writes the copies, run in every service
     pub(crate) fn runs_handlers_of(&self, crate_name: &str) -> bool {
-        crate_name == "app" || self.handler_crates.contains(crate_name)
+        crate_name == "app" || crate_name == env!("CARGO_CRATE_NAME") || self.handler_crates.contains(crate_name)
     }
 }
 

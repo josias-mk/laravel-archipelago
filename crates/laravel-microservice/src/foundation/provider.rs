@@ -23,6 +23,19 @@ impl ServiceProvider for MicroserviceServiceProvider {
         app.instance(StreamInterceptors::default());
         app.singleton(async |app| Ok(Calls::new(app)));
         app.singleton(async |app| Ok(Streams::new(app)));
+
+        // migrate creates the copies the service keeps, and where their removals are remembered
+        let kept = app.config().section::<Microservice>().kept().to_vec();
+        if !kept.is_empty() {
+            app.migrations().add(laravel::db::migrations!("database/shadows"));
+        }
+        let mut added = Vec::new();
+        for kept in kept {
+            if !added.contains(&(kept.service, kept.source)) {
+                added.push((kept.service, kept.source));
+                app.migrations().add((kept.migrations)());
+            }
+        }
     }
 
     // a driver chosen but not registered stops the service at its start, as Laravel Rust does for a cache store
@@ -56,6 +69,17 @@ impl ServiceProvider for MicroserviceServiceProvider {
                 "EVENT_STREAM_PUBLISHER_DRIVER is `{}`, which isn't a registered stream publisher",
                 microservice.publisher_driver
             )));
+        }
+        // an owner whose model lacks a column of its copy would announce it empty
+        for source in crate::shadow::sources(microservice) {
+            let missing = (source.missing)();
+            if !missing.is_empty() {
+                return Err(laravel::Error::msg(format!(
+                    "the copy of `{}` takes columns its model doesn't have: {}",
+                    source.source,
+                    missing.join(", ")
+                )));
+            }
         }
         if !has_consumer(config, &microservice.consumer_driver) {
             return Err(laravel::Error::msg(format!(
