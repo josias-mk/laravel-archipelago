@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use futures_util::future::BoxFuture;
+use laravel::time::Timestamp;
 use uuid::Uuid;
 
 use crate::Archipelago;
@@ -8,6 +9,14 @@ use crate::stream::interceptors::EmitNext;
 use crate::stream::publishers::send;
 use crate::stream::streams::Streams;
 use crate::stream::{Envelope, Event, StreamInterceptors};
+
+// the date travels with six digits of the second, so the envelope keeps exactly what it sends: a clock with
+// nanoseconds (Linux) would otherwise give a date that its own JSON does not read back
+fn emitted_now() -> Timestamp {
+    let now = laravel::now().timestamp();
+
+    Timestamp::from_microsecond(now.as_microsecond()).unwrap_or(now)
+}
 
 // an event of an undeclared stream fails here, inside the caller's transaction: nothing is written
 pub(crate) async fn emit<E: Event>(event: E, recipients: Vec<String>) -> laravel::Result<()> {
@@ -26,7 +35,7 @@ pub(crate) async fn emit_on(stream: &str, name: &str, payload: serde_json::Value
         name: name.to_owned(),
         payload,
         headers: BTreeMap::new(),
-        emitted_at: laravel::now().timestamp(),
+        emitted_at: emitted_now(),
         recipients,
         stream: stream.to_owned(),
         version: 1,
@@ -61,7 +70,7 @@ pub(crate) fn envelope<E: Event>(event: &E, recipients: Vec<String>) -> laravel:
         name: E::NAME.to_owned(),
         payload: serde_json::to_value(event)?,
         headers: BTreeMap::new(),
-        emitted_at: laravel::now().timestamp(),
+        emitted_at: emitted_now(),
         recipients,
         stream: E::STREAM.to_owned(),
         version: E::VERSION,
