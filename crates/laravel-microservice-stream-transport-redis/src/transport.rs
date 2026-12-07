@@ -10,6 +10,7 @@ use laravel::redis::client::streams::{
     StreamPendingId, StreamRangeReply, StreamReadReply,
 };
 use laravel::redis::{self, Connection};
+use laravel::stream::{BoxStream, StreamExt, try_stream};
 use laravel::time::Timestamp;
 use laravel_microservice::__private::redis_milliseconds as millis;
 use laravel_microservice::stream::{
@@ -19,12 +20,6 @@ use tokio::task::JoinHandle;
 
 use crate::config::RedisStream;
 
-const BATCH: usize = 500;
-// the wait for new entries never outlasts EVENT_STREAM_CONSUMER_WAIT_TIME by more than this, as Laravel Rust
-// bounds its BLPOP
-const BLOCK_SLACK: Duration = Duration::from_secs(5);
-// a reader idle that long with nothing pending is gone, as Watermill's ConsumerTimeout
-const GONE_READER: Duration = Duration::from_secs(600);
 // an entry of the service's retries, which the transport tells apart from an entry of the stream
 const RETRY: &str = "retry:";
 
@@ -173,7 +168,7 @@ impl RedisStreamTransport {
         };
         let mut confirmed: Option<(u64, u64)> = None;
         for group in groups.groups {
-            let oldest = self.pending(&redis, &key, &group.name, "-", "+", None).await?.into_iter().next();
+            let oldest = self.pending(&redis, &key, &group.name, "-", "+", 1, None).await?.into_iter().next();
             let until = match oldest {
                 Some(oldest) => before(entry(&oldest.id)),
                 None => Some(entry(&group.last_delivered_id)),
@@ -187,6 +182,50 @@ impl RedisStreamTransport {
         Ok(confirmed
             .filter(|until| *until != (0, 0))
             .map(|(ms, seq)| format!("{ms}-{seq}")))
+    }
+
+    // what comes after `range.after`, at most EVENT_STREAM_TRANSPORT_REDIS_READ_SIZE entries
+    async fn read_page(&self, stream: &str, range: &Range) -> laravel::Result<Vec<Pulled>> {
+        let start = match (&range.after, &range.since) {
+            (Some(after), _) => format!("({after}"),
+            (None, Some(since)) => bound(since, false)?,
+            (None, None) => "-".to_owned(),
+        };
+        let mut end = range.until.as_ref().map(|until| bound(until, true)).transpose()?;
+        if range.acknowledged {
+            let Some(confirmed) = self.confirmed_until(stream).await? else {
+                return Ok(Vec::new());
+            };
+            // the older of the two bounds
+            end = Some(match end {
+                Some(end) if entry(&end) < entry(&confirmed) => end,
+                _ => confirmed,
+            });
+        }
+        let end = end.unwrap_or_else(|| "+".to_owned());
+
+        self.redis()?
+            .command::<StreamRangeReply>("XRANGE")
+            .arg(self.config.key(stream))
+            .arg(&start)
+            .arg(&end)
+            .arg("COUNT")
+            .arg(self.config.read_size)
+            .await?
+            .ids
+            .into_iter()
+            .map(|entry| {
+                Ok(Pulled {
+                    stream: stream.to_owned(),
+                    envelope: entry
+                        .get::<String>("envelope")
+                        .map(|json| serde_json::from_str(&json))
+                        .transpose()?,
+                    position: entry.id,
+                    retry: None,
+                })
+            })
+            .collect()
     }
 
     fn keys(&self, reader: &Reader) -> Keys {
@@ -270,7 +309,7 @@ impl RedisStreamTransport {
             state.groups_ready = true;
         }
 
-        if reader.single() {
+        if reader.single_active() {
             if !state.lead.as_ref().is_some_and(|lead| lead.held.load(Ordering::SeqCst)) {
                 state.lead = None;
                 let Some(lead) = self.lead(&redis, reader).await? else {
@@ -283,7 +322,7 @@ impl RedisStreamTransport {
                 self.take_over(&redis, &keys.retries, reader).await?;
             }
         } else {
-            if state.swept.is_none_or(|swept| swept.elapsed() >= GONE_READER / 10) {
+            if state.swept.is_none_or(|swept| swept.elapsed() >= third(reader.takeover_time())) {
                 self.sweep(&redis, &keys.stream, reader).await?;
                 self.sweep(&redis, &keys.retries, reader).await?;
                 state.swept = Some(Instant::now());
@@ -359,9 +398,10 @@ impl RedisStreamTransport {
     // the only reader by construction: what any process of the service left unconfirmed becomes this
     // reader's, and its pending entries come back oldest first
     async fn take_over(&self, redis: &Connection, key: &str, reader: &Reader) -> laravel::Result<()> {
+        let size = reader.pull_size() as usize;
         let mut start = "-".to_owned();
         loop {
-            let pending = self.pending(redis, key, reader.service(), &start, "+", None).await?;
+            let pending = self.pending(redis, key, reader.service(), &start, "+", size, None).await?;
             let ids: Vec<&str> = pending
                 .iter()
                 .filter(|entry| entry.consumer != reader.name())
@@ -379,13 +419,13 @@ impl RedisStreamTransport {
                     .await?;
             }
             match pending.last() {
-                Some(last) if pending.len() == BATCH => start = format!("({}", last.id),
+                Some(last) if pending.len() == size => start = format!("({}", last.id),
                 _ => return Ok(()),
             }
         }
     }
 
-    // readers that vanished long ago with nothing pending leave the group
+    // readers silent for EVENT_STREAM_CONSUMER_TAKEOVER_TIME with nothing pending leave the group
     async fn sweep(&self, redis: &Connection, key: &str, reader: &Reader) -> laravel::Result<()> {
         let readers: StreamInfoConsumersReply = redis
             .command("XINFO")
@@ -396,7 +436,7 @@ impl RedisStreamTransport {
         for gone in readers.consumers.iter().filter(|other| {
             other.name != reader.name()
                 && other.pending == 0
-                && Duration::from_millis(other.idle as u64) >= GONE_READER
+                && Duration::from_millis(other.idle as u64) >= reader.takeover_time()
         }) {
             let _: u64 = redis
                 .command("XGROUP")
@@ -420,7 +460,7 @@ impl RedisStreamTransport {
             .arg(millis(reader.takeover_time()))
             .arg("0-0")
             .arg("COUNT")
-            .arg(reader.batch_count())
+            .arg(reader.pull_size())
             .await?;
 
         reply
@@ -438,7 +478,7 @@ impl RedisStreamTransport {
             .arg(reader.service())
             .arg(reader.name())
             .arg("COUNT")
-            .arg(reader.batch_count())
+            .arg(reader.pull_size())
             .arg("STREAMS")
             .arg(&keys.stream)
             .arg(&keys.retries)
@@ -467,7 +507,7 @@ impl RedisStreamTransport {
             .arg(reader.service())
             .arg(reader.name())
             .arg("COUNT")
-            .arg(reader.batch_count())
+            .arg(reader.pull_size())
             .arg("BLOCK")
             .arg(millis(wait_time))
             .arg("STREAMS")
@@ -476,7 +516,8 @@ impl RedisStreamTransport {
             .arg(">")
             .arg(">");
         let reply = tokio::time::timeout(
-            wait_time + BLOCK_SLACK,
+            // Redis answers within the wait; a second wait more, and the connection is taken for lost
+            wait_time * 2,
             read.query_async::<Option<StreamReadReply>>(&mut connection),
         )
         .await
@@ -495,7 +536,8 @@ impl RedisStreamTransport {
         Ok(())
     }
 
-    // oldest first
+    // oldest first, at most `count`
+    #[allow(clippy::too_many_arguments)]
     async fn pending(
         &self,
         redis: &Connection,
@@ -503,6 +545,7 @@ impl RedisStreamTransport {
         group: &str,
         start: &str,
         end: &str,
+        count: usize,
         reader: Option<&str>,
     ) -> laravel::Result<Vec<StreamPendingId>> {
         let mut command = redis
@@ -511,7 +554,7 @@ impl RedisStreamTransport {
             .arg(group)
             .arg(start)
             .arg(end)
-            .arg(BATCH);
+            .arg(count);
         if let Some(reader) = reader {
             command = command.arg(reader);
         }
@@ -649,7 +692,7 @@ impl StreamTransport for RedisStreamTransport {
         let keys = self.keys(reader);
         for key in [&keys.stream, &keys.retries] {
             if self
-                .pending(&redis, key, reader.service(), "-", "+", Some(reader.name()))
+                .pending(&redis, key, reader.service(), "-", "+", 1, Some(reader.name()))
                 .await?
                 .is_empty()
             {
@@ -674,7 +717,7 @@ impl StreamTransport for RedisStreamTransport {
         let redis = self.redis()?;
         let key = self.config.key(stream);
         let Some(oldest) = self
-            .pending(&redis, &key, service, "-", "+", None)
+            .pending(&redis, &key, service, "-", "+", 1, None)
             .await?
             .into_iter()
             .next()
@@ -711,17 +754,18 @@ impl StreamTransport for RedisStreamTransport {
             }
         };
 
+        let size = self.config.read_size as usize;
         let mut skipped = 0;
         loop {
             let ids: Vec<String> = self
-                .pending(&redis, &key, service, "-", &end, None)
+                .pending(&redis, &key, service, "-", &end, size, None)
                 .await?
                 .into_iter()
                 .map(|pending| pending.id)
                 .collect();
             self.acknowledge_ids(&redis, &key, service, &ids).await?;
             skipped += ids.len() as u64;
-            if ids.len() < BATCH {
+            if ids.len() < size {
                 break;
             }
         }
@@ -740,11 +784,11 @@ impl StreamTransport for RedisStreamTransport {
                 .arg(&from)
                 .arg(&end)
                 .arg("COUNT")
-                .arg(BATCH)
+                .arg(size)
                 .await?;
             skipped += entries.ids.len() as u64;
             match entries.ids.last() {
-                Some(last) if entries.ids.len() == BATCH => from = format!("({}", last.id),
+                Some(last) if entries.ids.len() == size => from = format!("({}", last.id),
                 _ => break,
             }
         }
@@ -760,7 +804,7 @@ impl StreamTransport for RedisStreamTransport {
             return Ok(None);
         };
         let oldest = self
-            .pending(&redis, &key, service, "-", "+", None)
+            .pending(&redis, &key, service, "-", "+", 1, None)
             .await?
             .into_iter()
             .next();
@@ -772,50 +816,32 @@ impl StreamTransport for RedisStreamTransport {
         }))
     }
 
-    async fn read(&self, stream: &str, range: &Range) -> laravel::Result<Vec<Pulled>> {
-        let start = match (&range.after, &range.since) {
-            (Some(after), _) => format!("({after}"),
-            (None, Some(since)) => bound(since, false)?,
-            (None, None) => "-".to_owned(),
+    // one XRANGE of EVENT_STREAM_TRANSPORT_REDIS_READ_SIZE entries at a time, the next one once these are used
+    fn read(&self, stream: &str, range: Range) -> BoxStream<'static, laravel::Result<Pulled>> {
+        let transport = Self {
+            config: self.config.clone(),
+            readers: Mutex::default(),
         };
-        let mut end = range.until.as_ref().map(|until| bound(until, true)).transpose()?;
-        if range.acknowledged {
-            let Some(confirmed) = self.confirmed_until(stream).await? else {
-                return Ok(Vec::new());
-            };
-            // the older of the two bounds
-            end = Some(match end {
-                Some(end) if entry(&end) < entry(&confirmed) => end,
-                _ => confirmed,
-            });
-        }
-        let end = end.unwrap_or_else(|| "+".to_owned());
-        let mut command = self
-            .redis()?
-            .command::<StreamRangeReply>("XRANGE")
-            .arg(self.config.key(stream))
-            .arg(&start)
-            .arg(&end);
-        if range.count > 0 {
-            command = command.arg("COUNT").arg(range.count);
-        }
+        let stream = stream.to_owned();
 
-        command
-            .await?
-            .ids
-            .into_iter()
-            .map(|entry| {
-                Ok(Pulled {
-                    stream: stream.to_owned(),
-                    envelope: entry
-                        .get::<String>("envelope")
-                        .map(|json| serde_json::from_str(&json))
-                        .transpose()?,
-                    position: entry.id,
-                    retry: None,
-                })
-            })
-            .collect()
+        try_stream! {
+            let mut range = range;
+            loop {
+                let page = transport.read_page(&stream, &range).await?;
+                let full = page.len() == transport.config.read_size as usize;
+                let Some(last) = page.last() else {
+                    break;
+                };
+                range.after = Some(last.position.clone());
+                for pulled in page {
+                    yield pulled;
+                }
+                if !full {
+                    break;
+                }
+            }
+        }
+        .boxed()
     }
 
     async fn trim(&self, stream: &str, until: &Position) -> laravel::Result<u64> {

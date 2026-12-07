@@ -4,22 +4,25 @@ use laravel::config::Section;
 use laravel::time::ExactDuration;
 use laravel_microservice::wait::Backoff;
 
-// what only the polling publisher reads
+// what only the outbox publisher reads
 #[derive(Debug, Clone, Section)]
-pub struct PollingPublisher {
+pub struct OutboxPublisher {
     // the wait when the outbox is empty, as `queue:work --sleep`
-    #[env("EVENT_STREAM_PUBLISHER_POLLING_SLEEP_TIME", seconds, default = 3)]
+    #[env("EVENT_STREAM_PUBLISHER_OUTBOX_SLEEP_TIME", seconds, default = 3)]
     pub sleep_time: ExactDuration,
     // seconds between two sends of a stream that keep failing; the last one repeats
-    #[env("EVENT_STREAM_PUBLISHER_POLLING_BACKOFF_TIMES", default = Backoff::default())]
+    #[env("EVENT_STREAM_PUBLISHER_OUTBOX_BACKOFF_TIMES", default = Backoff::default())]
     pub backoff_times: Backoff,
+    // how many outbox rows of a stream each send takes
+    #[env("EVENT_STREAM_PUBLISHER_OUTBOX_PUSH_SIZE", default = 100)]
+    pub push_size: u32,
     // past it, a batch counts as failed
-    #[env("EVENT_STREAM_PUBLISHER_POLLING_TIMEOUT", seconds, default = 30)]
+    #[env("EVENT_STREAM_PUBLISHER_OUTBOX_TIMEOUT", seconds, default = 30)]
     pub timeout: ExactDuration,
     // where the relays of the service note which one sends each stream
-    #[env("EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER", default = RelayDriver::Database)]
+    #[env("EVENT_STREAM_PUBLISHER_OUTBOX_RELAY_DRIVER", default = RelayDriver::Database)]
     pub relay_driver: RelayDriver,
-    #[env("EVENT_STREAM_PUBLISHER_POLLING_RELAY_REDIS_CONNECTION", default = "shared")]
+    #[env("EVENT_STREAM_PUBLISHER_OUTBOX_RELAY_REDIS_CONNECTION", default = "shared")]
     pub relay_redis_connection: String,
     // the first word of every Redis key of the stream: the transport's variable, so both follow it
     #[env("EVENT_STREAM_TRANSPORT_REDIS_PREFIX", default = "stream")]
@@ -46,7 +49,7 @@ impl FromStr for RelayDriver {
     }
 }
 
-impl PollingPublisher {
+impl OutboxPublisher {
     pub(crate) fn relays(&self, service: &str) -> Relays {
         match self.relay_driver {
             RelayDriver::Database => Relays::Database,

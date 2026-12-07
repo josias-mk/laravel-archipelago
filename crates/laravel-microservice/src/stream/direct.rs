@@ -13,9 +13,6 @@ use crate::stream::streams::Streams;
 use crate::stream::{Consumer, Envelope, Failure, Hold, OnHandleFailure, Pulled, Reader};
 use crate::wait::error_wait;
 
-// how long a handler marked `handle_once` stays known as done on an event
-pub const HANDLED_FOR: Duration = Duration::from_secs(7 * 24 * 3600);
-
 // handles each event as soon as it's pulled, then acknowledges it; the transport keeps it meanwhile, so nothing
 // is lost, and `handle_once` keeps a handler from running again on an event that comes back
 pub(crate) struct Direct;
@@ -240,7 +237,8 @@ async fn run_handler(
         let error = match handler.run(envelope).await {
             Ok(()) => {
                 if options.handle_once {
-                    transport.record_handled(service, envelope, name, HANDLED_FOR).await?;
+                    let kept_for = Duration::from(microservice.consumer_handle_once_time);
+                    transport.record_handled(service, envelope, name, kept_for).await?;
                 }
                 return Ok(());
             }

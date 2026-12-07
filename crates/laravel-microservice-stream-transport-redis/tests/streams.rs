@@ -609,6 +609,27 @@ async fn handle_once_keeps_what_was_handled_on_the_redis_server_for_seven_days()
 }
 
 #[tokio::test]
+async fn replay_reads_the_stream_two_entries_at_a_time() -> laravel::Result<()> {
+    let mut bench = Bench::new();
+    let iam = bench.service("iam", []).await?;
+    let analytics = bench
+        .service("analytics", [("EVENT_STREAM_TRANSPORT_REDIS_READ_SIZE", "2")])
+        .await?;
+    emit(&iam, &[42, 7, 9, 11, 13]).await?;
+
+    let recorded = signups(&analytics).await?;
+    analytics
+        .command("stream:replay")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("5 events replayed");
+
+    assert_eq!(recorded.all(), [42, 7, 9, 11, 13]);
+
+    bench.clean(&iam).await
+}
+
+#[tokio::test]
 async fn what_a_vanished_instance_left_is_taken_over() -> laravel::Result<()> {
     let mut bench = Bench::new();
     let iam = bench.service("iam", []).await?;
@@ -825,7 +846,7 @@ async fn a_single_reader_keeps_ada_before_carla_across_a_crash() -> laravel::Res
     let mut bench = Bench::new();
     let iam = bench.service("iam", []).await?;
     let alone = [
-        ("EVENT_STREAM_CONSUMER_SINGLE", "true"),
+        ("EVENT_STREAM_CONSUMER_SINGLE_ACTIVE", "true"),
         ("EVENT_STREAM_CONSUMER_TAKEOVER_TIME", "1"),
         ("EVENT_STREAM_CONSUMER_BACKOFF_TIMES", "0"),
     ];
@@ -860,7 +881,7 @@ async fn a_single_reader_reads_with_a_takeover_time_of_zero() -> laravel::Result
     let mut bench = Bench::new();
     let iam = bench.service("iam", []).await?;
     let alone = [
-        ("EVENT_STREAM_CONSUMER_SINGLE", "true"),
+        ("EVENT_STREAM_CONSUMER_SINGLE_ACTIVE", "true"),
         ("EVENT_STREAM_CONSUMER_TAKEOVER_TIME", "0"),
     ];
     let analytics = bench.service("analytics", alone).await?;
@@ -879,7 +900,7 @@ async fn a_second_process_waits_while_the_first_reads_then_takes_over() -> larav
     let mut bench = Bench::new();
     let iam = bench.service("iam", []).await?;
     let alone = [
-        ("EVENT_STREAM_CONSUMER_SINGLE", "true"),
+        ("EVENT_STREAM_CONSUMER_SINGLE_ACTIVE", "true"),
         ("EVENT_STREAM_CONSUMER_TAKEOVER_TIME", "1"),
     ];
     let first = bench.service("analytics", alone).await?;

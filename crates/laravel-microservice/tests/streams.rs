@@ -483,7 +483,7 @@ fn analytics_alone_on_plain() -> Application {
     service("analytics")
         .with_envs([
             ("EVENT_STREAM_TRANSPORT_DRIVER", "plain"),
-            ("EVENT_STREAM_CONSUMER_SINGLE", "true"),
+            ("EVENT_STREAM_CONSUMER_SINGLE_ACTIVE", "true"),
         ])
         .create()
 }

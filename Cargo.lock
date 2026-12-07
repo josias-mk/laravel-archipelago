@@ -1754,7 +1754,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "laravel-microservice-stream-publisher-polling"
+name = "laravel-microservice-stream-publisher-outbox"
 version = "0.1.0"
 dependencies = [
  "laravel-microservice",

@@ -29,12 +29,15 @@ pub struct Microservice {
     pub transport_driver: String,
     #[env("EVENT_STREAM_CONSUMER_WAIT_TIME", seconds, default = 5)]
     pub consumer_wait_time: ExactDuration,
-    #[env("EVENT_STREAM_CONSUMER_BATCH_COUNT", default = 50)]
-    pub consumer_batch_count: u32,
+    #[env("EVENT_STREAM_CONSUMER_PULL_SIZE", default = 50)]
+    pub consumer_pull_size: u32,
     #[env("EVENT_STREAM_CONSUMER_TAKEOVER_TIME", seconds, default = 60)]
     pub consumer_takeover_time: ExactDuration,
-    #[env("EVENT_STREAM_CONSUMER_SINGLE", default = false)]
-    pub consumer_single: bool,
+    #[env("EVENT_STREAM_CONSUMER_SINGLE_ACTIVE", default = false)]
+    pub consumer_single_active: bool,
+    // how long an event already handled, received again, isn't handled again: 7 days
+    #[env("EVENT_STREAM_CONSUMER_HANDLE_ONCE_TIME", seconds, default = 604_800)]
+    pub consumer_handle_once_time: ExactDuration,
     #[env("EVENT_STREAM_CONSUMER_ON_FAILURE", default = OnHandleFailure::Block)]
     pub consumer_on_failure: OnHandleFailure,
     #[env("EVENT_STREAM_CONSUMER_BACKOFF_TIMES", default = Backoff::default())]
@@ -42,9 +45,9 @@ pub struct Microservice {
     // `direct` comes with the core; `inbox` with laravel-microservice-stream-consumer-inbox
     #[env("EVENT_STREAM_CONSUMER_DRIVER", default = "direct")]
     pub consumer_driver: String,
-    // `polling`, the default, comes with laravel-microservice-stream-publisher-polling: forgotten, the service
+    // `outbox`, the default, comes with laravel-microservice-stream-publisher-outbox: forgotten, the service
     // doesn't start, rather than lose its events
-    #[env("EVENT_STREAM_PUBLISHER_DRIVER", default = "polling")]
+    #[env("EVENT_STREAM_PUBLISHER_DRIVER", default = "outbox")]
     pub publisher_driver: String,
     // the Laravel Rust disk of `stream:export` and `stream:import`; empty for FILESYSTEM_DISK's
     #[env("EVENT_STREAM_ARCHIVE_DISK")]

@@ -4,12 +4,12 @@ use laravel::foundation::ServiceProvider;
 use laravel_microservice::Microservice;
 
 use crate::NAME;
-use crate::config::{PollingPublisher, RelayDriver, Relays};
-use crate::polling::Polling;
+use crate::config::{OutboxPublisher, RelayDriver, Relays};
+use crate::outbox::Outbox;
 
-pub struct PollingPublisherServiceProvider;
+pub struct OutboxPublisherServiceProvider;
 
-impl ServiceProvider for PollingPublisherServiceProvider {
+impl ServiceProvider for OutboxPublisherServiceProvider {
     fn config(&self, config: &mut Config, env: &Env) {
         config.discover(env!("CARGO_CRATE_NAME"), env);
     }
@@ -19,7 +19,7 @@ impl ServiceProvider for PollingPublisherServiceProvider {
 
         // migrate creates only the tables this service's choices need
         if app.config().section::<Microservice>().publisher_driver == NAME {
-            let relays_in_database = app.config().section::<PollingPublisher>().relay_driver == RelayDriver::Database;
+            let relays_in_database = app.config().section::<OutboxPublisher>().relay_driver == RelayDriver::Database;
             app.migrations()
                 .add(laravel::db::migrations!("database/publications"));
             if relays_in_database {
@@ -35,12 +35,12 @@ impl ServiceProvider for PollingPublisherServiceProvider {
         if microservice.publisher_driver != NAME {
             return Ok(());
         }
-        if let Relays::Redis { connection, .. } = config.section::<PollingPublisher>().relays(&microservice.name)
+        if let Relays::Redis { connection, .. } = config.section::<OutboxPublisher>().relays(&microservice.name)
             && !config.redis.connections.contains_key(&connection)
         {
             return Err(laravel::Error::msg(format!(
-                "EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER is `redis`, but \
-                 EVENT_STREAM_PUBLISHER_POLLING_RELAY_REDIS_CONNECTION names `{connection}`, which isn't a Redis \
+                "EVENT_STREAM_PUBLISHER_OUTBOX_RELAY_DRIVER is `redis`, but \
+                 EVENT_STREAM_PUBLISHER_OUTBOX_RELAY_REDIS_CONNECTION names `{connection}`, which isn't a Redis \
                  connection of this service"
             )));
         }
@@ -49,14 +49,14 @@ impl ServiceProvider for PollingPublisherServiceProvider {
     }
 }
 
-// a service has `polling` once it registered this provider, which sets the PollingPublisher section
+// a service has `outbox` once it registered this provider, which sets the OutboxPublisher section
 laravel_microservice::stream_publisher! {
     name: NAME,
-    enabled: |config: &Config| config.get::<PollingPublisher>().is_some(),
+    enabled: |config: &Config| config.get::<OutboxPublisher>().is_some(),
     make: |app: Container| async move {
-        Ok(Polling::new(
+        Ok(Outbox::new(
             &app.config().section::<Microservice>().name,
-            app.config().section::<PollingPublisher>(),
+            app.config().section::<OutboxPublisher>(),
         ))
     },
 }

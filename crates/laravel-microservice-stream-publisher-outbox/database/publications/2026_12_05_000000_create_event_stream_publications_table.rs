@@ -13,8 +13,10 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.timestamp("published_at").nullable();
             // where the server put the event, such as Redis' entry ID 1733130000000-0
             table.string("stream_position").nullable();
-            table.integer("failure_count").default(0);
-            table.long_text("last_error").nullable();
+            // the process that sends the event: the one that emitted it, or a `stream:publish` once that one's
+            // hold lapsed
+            table.string("held_by").nullable();
+            table.timestamp("held_until").nullable();
 
             table.index(["published_at", "stream_name"]);
         })

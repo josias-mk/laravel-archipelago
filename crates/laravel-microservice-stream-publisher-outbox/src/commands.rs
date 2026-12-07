@@ -5,14 +5,14 @@ use laravel::time::{Dates, ToSpan};
 use laravel_microservice::Microservice;
 
 use crate::NAME;
-use crate::config::{PollingPublisher, Relays};
-use crate::polling::{OUTBOX, Polling, RELAYS};
+use crate::config::{OutboxPublisher, Relays};
+use crate::outbox::{OUTBOX, Outbox, RELAYS};
 
 /// Send the events the service emitted, from its outbox, until stopped.
 #[command("stream:publish", long_running)]
 pub async fn stream_publish(
     microservice: Section<Microservice>,
-    config: Section<PollingPublisher>,
+    config: Section<OutboxPublisher>,
     console: &mut Console,
 ) -> laravel::Result<()> {
     if microservice.publisher_driver != NAME {
@@ -22,13 +22,13 @@ pub async fn stream_publish(
         ));
         return Ok(());
     }
-    let polling = Polling::new(&microservice.name, &config);
-    tables_exist(polling.relays()).await?;
+    let outbox = Outbox::new(&microservice.name, &config);
+    tables_exist(outbox.relays()).await?;
 
     let shutdown = console.trap_shutdown()?;
     console.info(format!("{} sends its events from its outbox", microservice.name));
 
-    polling.run(&shutdown).await
+    outbox.run(&shutdown).await
 }
 
 /// Delete the outbox rows sent more than some days ago.
@@ -54,15 +54,14 @@ struct Waiting {
     event_id: String,
     event_name: String,
     stream_name: String,
-    failure_count: i64,
-    last_error: Option<String>,
+    held_by: Option<String>,
 }
 
-/// List the emitted events the outbox hasn't sent yet, oldest first.
+/// List the emitted events the outbox hasn't sent yet, oldest first, with the process that sends each.
 #[command("stream:list-publications")]
 pub async fn stream_list_publications(console: &mut Console) -> laravel::Result<()> {
     let waiting: Vec<Waiting> = db::table(OUTBOX)
-        .select(["event_id", "event_name", "stream_name", "failure_count", "last_error"])
+        .select(["event_id", "event_name", "stream_name", "held_by"])
         .filter(col("published_at").is_null())
         .order_by("id")
         .get()
@@ -73,14 +72,13 @@ pub async fn stream_list_publications(console: &mut Console) -> laravel::Result<
     }
 
     console.table(
-        ["Event", "Name", "Stream", "Failures", "Last error"],
+        ["Event", "Name", "Stream", "Held by"],
         waiting.into_iter().map(|row| {
             [
                 row.event_id,
                 row.event_name,
                 row.stream_name,
-                row.failure_count.to_string(),
-                row.last_error.unwrap_or_default(),
+                row.held_by.unwrap_or_default(),
             ]
         }),
     );
@@ -108,7 +106,7 @@ pub async fn stream_forget_publication(
     Ok(0)
 }
 
-// declared by this library's provider: a missing one means migrate hasn't run since polling was chosen
+// declared by this library's provider: a missing one means migrate hasn't run since outbox was chosen
 async fn tables_exist(relays: &Relays) -> laravel::Result<()> {
     let connection = db::default_connection()?;
     let mut needed = vec![OUTBOX];

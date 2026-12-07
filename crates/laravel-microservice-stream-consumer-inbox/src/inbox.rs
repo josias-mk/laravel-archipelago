@@ -1,8 +1,12 @@
+use std::sync::Arc;
+
 use laravel::db::{self, col, values};
 use laravel::time::Timestamp;
 use laravel_microservice::stream::handling::{self, Handler};
 use laravel_microservice::stream::{AnyStreamTransport, Consumer, Envelope, Failure, OnHandleFailure, Pulled, Reader};
 use laravel_microservice::wait::error_wait;
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
 
 // the inbox: one row per event and handler, written on arrival
 pub(crate) const INBOX: &str = "event_stream_consumptions";
@@ -163,7 +167,7 @@ async fn handle_waiting(reader: &Reader) -> laravel::Result<()> {
             .select(["id", "handler_name", "envelope", "first_failed_at"])
             .filter(col("status").eq("pending") & col("stream_name").eq(reader.stream()) & free(reader)?)
             .order_by("id")
-            .limit(u64::from(reader.batch_count()))
+            .limit(u64::from(reader.pull_size()))
             .get()
             .await?;
         if rows.is_empty() {
@@ -207,7 +211,9 @@ async fn handle_row(reader: &Reader, row: Waiting) -> laravel::Result<()> {
 
     let mut failures = 0;
     loop {
-        let error = match run(handler, &envelope, row.id, reserved).await {
+        let (result, renewed) = run(reader, handler, &envelope, row.id, reserved).await?;
+        reserved = renewed;
+        let error = match result {
             Ok(()) => return Ok(()),
             Err(error) if error.to_string() == LOST => return Ok(()),
             Err(error) => error,
@@ -239,12 +245,68 @@ async fn handle_row(reader: &Reader, row: Waiting) -> laravel::Result<()> {
     }
 }
 
-// the handler and its row in one transaction: a row another process took meanwhile rolls the handler back
-async fn run(handler: Handler, envelope: &Envelope, id: i64, reserved: Timestamp) -> laravel::Result<()> {
-    db::transaction(async |_tx| {
-        handler.run(envelope).await?;
+// renews the row while its handler runs, every third of the takeover time, from a task outside the handler's
+// transaction; stopped, it gives the last value it wrote
+struct Heartbeat {
+    stop: Arc<Notify>,
+    task: JoinHandle<Timestamp>,
+}
+
+impl Heartbeat {
+    fn start(reader: &Reader, id: i64, reserved: Timestamp) -> Self {
+        let stop = Arc::new(Notify::new());
+        let every = reader.takeover_time() / 3;
+        let stopped = Arc::clone(&stop);
+        let task = laravel::task::spawn(async move {
+            let mut reserved = reserved;
+            loop {
+                tokio::select! {
+                    () = stopped.notified() => return reserved,
+                    () = tokio::time::sleep(every) => {}
+                }
+                match renew(id, reserved).await {
+                    Ok(Some(renewed)) => reserved = renewed,
+                    // the handler goes on, as a queued job that lost its reservation; its transaction rolls back
+                    Ok(None) => {
+                        laravel::report(laravel::Error::msg(LOST));
+                        stopped.notified().await;
+                        return reserved;
+                    }
+                    Err(error) => laravel::report(error),
+                }
+            }
+        });
+
+        Self { stop, task }
+    }
+
+    // never while a renewal is on its way: what it wrote is the value returned
+    async fn stop(self) -> laravel::Result<Timestamp> {
+        self.stop.notify_one();
+
+        Ok(self.task.await?)
+    }
+}
+
+// the handler and its row in one transaction, the row renewed meanwhile: a row another process took rolls the
+// handler back; the result, and the row's last reservation
+async fn run(
+    reader: &Reader,
+    handler: Handler,
+    envelope: &Envelope,
+    id: i64,
+    reserved: Timestamp,
+) -> laravel::Result<(laravel::Result<()>, Timestamp)> {
+    let mut heartbeat = Some(Heartbeat::start(reader, id, reserved));
+    let mut last = reserved;
+    let result = db::transaction(async |_tx| {
+        let handled = handler.run(envelope).await;
+        if let Some(heartbeat) = heartbeat.take() {
+            last = heartbeat.stop().await?;
+        }
+        handled?;
         let handled = db::table(INBOX)
-            .filter(col("id").eq(id) & col("reserved_at").eq(reserved))
+            .filter(col("id").eq(id) & col("reserved_at").eq(last))
             .update(values! {
                 status: "handled",
                 handled_at: laravel::now().timestamp(),
@@ -258,7 +320,12 @@ async fn run(handler: Handler, envelope: &Envelope, id: i64, reserved: Timestamp
 
         Ok(())
     })
-    .await
+    .await;
+    if let Some(heartbeat) = heartbeat {
+        last = heartbeat.stop().await?;
+    }
+
+    Ok((result, last))
 }
 
 // `None` when another process took the row meanwhile

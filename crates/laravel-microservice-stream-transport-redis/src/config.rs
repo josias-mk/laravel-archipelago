@@ -7,6 +7,9 @@ pub struct RedisStream {
     pub connection: String,
     #[env("EVENT_STREAM_TRANSPORT_REDIS_PREFIX", default = "stream")]
     pub prefix: String,
+    // how many entries each read of a slice asks Redis for: `stream:replay`, `stream:export`, `stream:skip`
+    #[env("EVENT_STREAM_TRANSPORT_REDIS_READ_SIZE", default = 500)]
+    pub read_size: u32,
 }
 
 impl RedisStream {

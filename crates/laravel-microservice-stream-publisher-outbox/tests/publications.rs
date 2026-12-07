@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use laravel::config::redis::ConnectionConfig;
 use laravel::config::{Config, Env};
@@ -10,8 +11,9 @@ use laravel::foundation::ApplicationBuilder;
 use laravel::redis;
 use laravel::testing::prelude::*;
 use laravel_microservice::stream::{Envelope, Event, Hold, Published, Pulled, Reader, StreamTransport};
+use laravel_microservice::testing::streams;
 use laravel_microservice::{Microservice, MicroserviceServiceProvider};
-use laravel_microservice_stream_publisher_polling::{PollingPublisher, PollingPublisherServiceProvider};
+use laravel_microservice_stream_publisher_outbox::{OutboxPublisher, OutboxPublisherServiceProvider};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -51,10 +53,10 @@ struct Recording(Arc<Server>);
 impl Recording {
     async fn publish_one(&self, envelope: &Envelope) -> laravel::Result<Option<String>> {
         if self.0.slow.load(Ordering::SeqCst) {
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
         }
         if self.0.busy.load(Ordering::SeqCst) {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
         if self.0.down.load(Ordering::SeqCst) {
             return Err(laravel::Error::msg("the server doesn't answer"));
@@ -125,11 +127,11 @@ fn iam_with(publisher: &str) -> ApplicationBuilder {
             ("DATABASE_URL", database.as_str()),
             ("EVENT_STREAM_TRANSPORT_DRIVER", "recording"),
             ("EVENT_STREAM_PUBLISHER_DRIVER", publisher),
-            ("EVENT_STREAM_PUBLISHER_POLLING_BACKOFF_TIMES", "0"),
+            ("EVENT_STREAM_PUBLISHER_OUTBOX_BACKOFF_TIMES", "0"),
         ])
         .with_providers(|providers| {
             providers.add(MicroserviceServiceProvider);
-            providers.add(PollingPublisherServiceProvider);
+            providers.add(OutboxPublisherServiceProvider);
         })
         .with_services(|app| {
             app.instance(ServerHandle(Arc::new(Server::default())));
@@ -137,7 +139,7 @@ fn iam_with(publisher: &str) -> ApplicationBuilder {
 }
 
 fn iam() -> Application {
-    iam_with("polling").create()
+    iam_with("outbox").create()
 }
 
 fn iam_direct() -> Application {
@@ -149,9 +151,9 @@ fn iam_direct() -> Application {
 fn iam_relaying_in_redis() -> Application {
     let service = format!("iam-{}", &Uuid::new_v4().simple().to_string()[..8]);
 
-    iam_with("polling")
+    iam_with("outbox")
         .with_env("SERVICE_NAME", &service)
-        .with_env("EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER", "redis")
+        .with_env("EVENT_STREAM_PUBLISHER_OUTBOX_RELAY_DRIVER", "redis")
         .with_config(|config: &mut Config, _env: &Env| {
             config
                 .redis
@@ -164,7 +166,7 @@ fn iam_relaying_in_redis() -> Application {
 fn relay_key(stream: &str) -> String {
     let config = laravel::config();
     let service = &config.section::<Microservice>().name;
-    let prefix = &config.section::<PollingPublisher>().relay_redis_prefix;
+    let prefix = &config.section::<OutboxPublisher>().relay_redis_prefix;
 
     format!("{prefix}:{stream}:{service}:relay")
 }
@@ -173,9 +175,9 @@ fn relay_key(stream: &str) -> String {
 fn iam_relaying_in_redis_under_its_prefix() -> Application {
     let service = format!("iam-{}", &Uuid::new_v4().simple().to_string()[..8]);
 
-    iam_with("polling")
+    iam_with("outbox")
         .with_env("SERVICE_NAME", &service)
-        .with_env("EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER", "redis")
+        .with_env("EVENT_STREAM_PUBLISHER_OUTBOX_RELAY_DRIVER", "redis")
         .with_env("EVENT_STREAM_TRANSPORT_REDIS_PREFIX", "acme")
         .with_config(|config: &mut Config, _env: &Env| {
             config
@@ -198,7 +200,7 @@ async fn the_relay_key_follows_the_stream_transport_s_prefix(app: Application) -
         .arg("PX")
         .arg(60_000)
         .await?;
-    UserRegistered { user_id: 42 }.emit().await?;
+    left_behind([42]).await?;
 
     publish(&app).await;
     let _: u64 = redis::connection("shared")?.command("DEL").arg(&key).await?;
@@ -212,8 +214,8 @@ async fn the_relay_key_follows_the_stream_transport_s_prefix(app: Application) -
 }
 
 fn iam_impatient() -> Application {
-    iam_with("polling")
-        .with_env("EVENT_STREAM_PUBLISHER_POLLING_TIMEOUT", "1")
+    iam_with("outbox")
+        .with_env("EVENT_STREAM_PUBLISHER_OUTBOX_TIMEOUT", "1")
         .create()
 }
 
@@ -233,24 +235,49 @@ async fn server() -> laravel::Result<Arc<Server>> {
     Ok(Arc::clone(&laravel::resolve::<ServerHandle>().await?.0))
 }
 
+// the sends after the commit run in a task of their own: what they do shows within two seconds
+async fn eventually(what: &str, check: impl Fn() -> bool) {
+    for _ in 0..200 {
+        if check() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{what} never happened");
+}
+
+// rows as a process left them: committed, then the process died before sending, and its hold lapsed
+async fn left_behind(user_ids: impl IntoIterator<Item = i64>) -> laravel::Result<()> {
+    let a_minute_ago = laravel::now().timestamp().checked_sub(Duration::from_secs(60))?;
+    for user_id in user_ids {
+        let event = streams::envelope(&UserRegistered { user_id })?;
+        db::table("event_stream_publications")
+            .insert(values! {
+                event_id: event.id.as_str(),
+                event_name: event.name.as_str(),
+                stream_name: event.stream.as_str(),
+                envelope: serde_json::to_string(&event)?,
+                emitted_at: event.emitted_at,
+                held_by: "iam:dead",
+                held_until: a_minute_ago,
+            })
+            .await?;
+    }
+
+    Ok(())
+}
+
 #[derive(db::FromRow)]
 struct Row {
     event_id: String,
     published_at: Option<laravel::time::Timestamp>,
     stream_position: Option<String>,
-    failure_count: i64,
-    last_error: Option<String>,
+    held_by: Option<String>,
 }
 
 async fn rows() -> laravel::Result<Vec<Row>> {
     db::table("event_stream_publications")
-        .select([
-            "event_id",
-            "published_at",
-            "stream_position",
-            "failure_count",
-            "last_error",
-        ])
+        .select(["event_id", "published_at", "stream_position", "held_by"])
         .order_by("id")
         .get()
         .await
@@ -269,31 +296,33 @@ async fn a_rolled_back_registration_writes_nothing_in_the_outbox(app: Applicatio
 
     assert!(rolled_back.is_err());
     assert!(rows().await?.is_empty());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(server().await?.user_ids().is_empty(), "nothing leaves after a rollback");
 
     Ok(())
 }
 
 #[laravel::test(app = iam)]
-async fn ada_is_written_at_the_commit_then_sent_by_stream_publish(app: Application) -> laravel::Result<()> {
+async fn ada_is_sent_by_iam_right_after_the_commit(app: Application) -> laravel::Result<()> {
     migrated(&app).await;
+    let server = server().await?;
 
     db::transaction(async |_| UserRegistered { user_id: 42 }.emit().await).await?;
-    let written = rows().await?;
-    assert_eq!(written.len(), 1);
-    assert!(written[0].published_at.is_none());
-    assert!(
-        server().await?.user_ids().is_empty(),
-        "nothing leaves before stream:publish"
-    );
 
-    publish(&app).await;
-
-    let sent = rows().await?;
+    eventually("Ada reaches the server", || server.user_ids() == [42]).await;
+    // the row is marked right after the server's answer
+    let mut sent = rows().await?;
+    for _ in 0..200 {
+        if sent[0].published_at.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        sent = rows().await?;
+    }
     assert!(sent[0].published_at.is_some());
     assert_eq!(sent[0].stream_position.as_deref(), Some("entry-1"));
-    let received = server().await?.received.lock().expect("server").clone();
-    assert_eq!(received.len(), 1);
-    assert_eq!(received[0].id, sent[0].event_id);
+    assert_eq!(sent[0].held_by, None);
+    assert_eq!(server.received.lock().expect("server")[0].id, sent[0].event_id);
 
     Ok(())
 }
@@ -306,22 +335,58 @@ async fn while_the_server_is_down_ada_waits_then_leaves_before_bob(app: Applicat
 
     UserRegistered { user_id: 42 }.emit().await?;
     UserRegistered { user_id: 7 }.emit().await?;
-    publish(&app).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
 
+    // iam still holds both: no stream:publish takes them while it tries
     let waiting = rows().await?;
     assert!(waiting.iter().all(|row| row.published_at.is_none()));
-    // Ada failed; Bob was never tried, so he can't overtake her
-    assert!(waiting[0].failure_count > 0);
-    assert_eq!(waiting[1].failure_count, 0);
+    assert!(waiting.iter().all(|row| row.held_by.as_deref().is_some_and(|by| by.starts_with("iam:"))));
+    publish(&app).await;
+    assert!(server.user_ids().is_empty(), "stream:publish leaves what a living process holds");
     app.command("stream:list-publications")
         .await
-        .assert_output_contains(&waiting[0].event_id)
-        .assert_output_contains("the server doesn't answer");
+        .assert_output_contains(&waiting[0].event_id);
 
     server.down.store(false, Ordering::SeqCst);
+
+    eventually("Ada then Bob reach the server", || server.user_ids() == [42, 7]).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = iam)]
+async fn bob_refused_keeps_carla_behind_him(app: Application) -> laravel::Result<()> {
+    migrated(&app).await;
+    let server = server().await?;
+    *server.refused.lock().expect("server") = Some(7);
+
+    UserRegistered { user_id: 42 }.emit().await?;
+    UserRegistered { user_id: 7 }.emit().await?;
+    UserRegistered { user_id: 9 }.emit().await?;
+    eventually("Ada reaches the server", || server.user_ids() == [42]).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    assert_eq!(server.user_ids(), [42], "Carla never overtakes Bob");
+    let outbox = rows().await?;
+    assert!(outbox[1].published_at.is_none() && outbox[2].published_at.is_none());
+
+    *server.refused.lock().expect("server") = None;
+
+    eventually("Bob then Carla reach the server", || server.user_ids() == [42, 7, 9]).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = iam)]
+async fn what_a_dead_process_left_is_sent_by_stream_publish(app: Application) -> laravel::Result<()> {
+    migrated(&app).await;
+    left_behind([42, 7]).await?;
+
     publish(&app).await;
 
-    assert_eq!(server.user_ids(), [42, 7]);
+    assert_eq!(server().await?.user_ids(), [42, 7]);
+    let sent = rows().await?;
+    assert!(sent.iter().all(|row| row.published_at.is_some() && row.held_by.is_none()));
 
     Ok(())
 }
@@ -330,9 +395,7 @@ async fn while_the_server_is_down_ada_waits_then_leaves_before_bob(app: Applicat
 async fn two_stream_publish_at_once_send_each_event_once(app: Application) -> laravel::Result<()> {
     migrated(&app).await;
     server().await?.busy.store(true, Ordering::SeqCst);
-    for user_id in 1..=20 {
-        UserRegistered { user_id }.emit().await?;
-    }
+    left_behind(1..=20).await?;
 
     tokio::join!(publish(&app), publish(&app));
 
@@ -344,12 +407,12 @@ async fn two_stream_publish_at_once_send_each_event_once(app: Application) -> la
 #[laravel::test(app = iam)]
 async fn an_event_for_analytics_only_keeps_its_recipient_through_the_outbox(app: Application) -> laravel::Result<()> {
     migrated(&app).await;
+    let server = server().await?;
 
     UserRegistered { user_id: 42 }.emit_to(["analytics"]).await?;
-    publish(&app).await;
 
-    let received = server().await?.received.lock().expect("server").clone();
-    assert_eq!(received[0].recipients, ["analytics"]);
+    eventually("Ada reaches the server", || server.user_ids() == [42]).await;
+    assert_eq!(server.received.lock().expect("server")[0].recipients, ["analytics"]);
 
     Ok(())
 }
@@ -388,12 +451,13 @@ async fn forget_gives_up_an_event_and_prune_removes_old_sent_ones(app: Applicati
     server.down.store(false, Ordering::SeqCst);
     UserRegistered { user_id: 7 }.emit().await?;
     UserRegistered { user_id: 8 }.emit().await?;
-    publish(&app).await;
+    eventually("Bob and Carla reach the server, without Ada", || server.user_ids() == [7, 8]).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
     // Bob was sent eight days ago
     let bob = rows().await?.remove(0).event_id;
     let eight_days_ago = laravel::now()
         .timestamp()
-        .checked_sub(std::time::Duration::from_secs(8 * 86_400))?;
+        .checked_sub(Duration::from_secs(8 * 86_400))?;
     db::table("event_stream_publications")
         .filter(col("event_id").eq(bob.as_str()))
         .update(values! { published_at: eight_days_ago })
@@ -409,42 +473,13 @@ async fn forget_gives_up_an_event_and_prune_removes_old_sent_ones(app: Applicati
 }
 
 #[laravel::test(app = iam)]
-async fn bob_refused_in_the_middle_of_a_batch_keeps_carla_behind_him(app: Application) -> laravel::Result<()> {
-    migrated(&app).await;
-    let server = server().await?;
-    *server.refused.lock().expect("server") = Some(7);
-    UserRegistered { user_id: 42 }.emit().await?;
-    UserRegistered { user_id: 7 }.emit().await?;
-    UserRegistered { user_id: 9 }.emit().await?;
-
-    publish(&app).await;
-
-    assert_eq!(server.user_ids(), [42]);
-    let outbox = rows().await?;
-    assert!(outbox[0].published_at.is_some());
-    assert!(outbox[1].published_at.is_none() && outbox[1].failure_count > 0);
-    assert_eq!(outbox[1].last_error.as_deref(), Some("the server refuses this event"));
-    assert!(outbox[2].published_at.is_none());
-    assert_eq!(outbox[2].failure_count, 0, "Carla was never tried");
-
-    *server.refused.lock().expect("server") = None;
-    publish(&app).await;
-
-    assert_eq!(server.user_ids(), [42, 7, 9]);
-
-    Ok(())
-}
-
-#[laravel::test(app = iam)]
 async fn a_stream_held_by_another_relay_waits_until_its_hold_lapses(app: Application) -> laravel::Result<()> {
     migrated(&app).await;
-    let in_a_minute = laravel::now()
-        .timestamp()
-        .checked_add(std::time::Duration::from_secs(60))?;
+    let in_a_minute = laravel::now().timestamp().checked_add(Duration::from_secs(60))?;
     db::table("event_stream_publication_relays")
         .insert(values! { stream_name: "default", relay_id: "iam:another", expires_at: in_a_minute })
         .await?;
-    UserRegistered { user_id: 42 }.emit().await?;
+    left_behind([42]).await?;
 
     publish(&app).await;
     assert!(
@@ -453,9 +488,7 @@ async fn a_stream_held_by_another_relay_waits_until_its_hold_lapses(app: Applica
     );
 
     // the other relay died: its hold lapses
-    let a_second_ago = laravel::now()
-        .timestamp()
-        .checked_sub(std::time::Duration::from_secs(1))?;
+    let a_second_ago = laravel::now().timestamp().checked_sub(Duration::from_secs(1))?;
     db::table("event_stream_publication_relays")
         .filter(col("stream_name").eq("default"))
         .update(values! { expires_at: a_second_ago })
@@ -472,18 +505,15 @@ async fn a_stream_held_by_another_relay_waits_until_its_hold_lapses(app: Applica
 #[laravel::test(app = iam_impatient)]
 async fn a_server_that_answers_too_late_fails_the_batch(app: Application) -> laravel::Result<()> {
     migrated(&app).await;
-    server().await?.slow.store(true, Ordering::SeqCst);
-    UserRegistered { user_id: 42 }.emit().await?;
+    let server = server().await?;
+    server.slow.store(true, Ordering::SeqCst);
+    left_behind([42]).await?;
 
     publish(&app).await;
 
     let ada = rows().await?.remove(0);
     assert!(ada.published_at.is_none());
-    assert!(ada.failure_count > 0);
-    assert_eq!(
-        ada.last_error.as_deref(),
-        Some("the stream server didn't answer within 1 s")
-    );
+    assert_eq!(ada.held_by, None, "the failed event is free again for the next pass");
 
     Ok(())
 }
@@ -492,9 +522,7 @@ async fn a_server_that_answers_too_late_fails_the_batch(app: Application) -> lar
 async fn two_relays_noting_in_redis_send_each_event_once(app: Application) -> laravel::Result<()> {
     migrated(&app).await;
     server().await?.busy.store(true, Ordering::SeqCst);
-    for user_id in 1..=20 {
-        UserRegistered { user_id }.emit().await?;
-    }
+    left_behind(1..=20).await?;
 
     tokio::join!(publish(&app), publish(&app));
 
@@ -519,7 +547,7 @@ async fn a_stream_held_in_redis_by_another_relay_waits_until_its_hold_lapses(app
         .arg("PX")
         .arg(60_000)
         .await?;
-    UserRegistered { user_id: 42 }.emit().await?;
+    left_behind([42]).await?;
 
     publish(&app).await;
     assert!(
@@ -543,7 +571,7 @@ async fn a_stream_held_in_redis_by_another_relay_waits_until_its_hold_lapses(app
 #[laravel::test(app = iam_relaying_in_redis)]
 async fn with_relays_in_redis_stream_publish_needs_no_relays_table(app: Application) -> laravel::Result<()> {
     migrated(&app).await;
-    UserRegistered { user_id: 42 }.emit().await?;
+    left_behind([42]).await?;
 
     publish(&app).await;
 

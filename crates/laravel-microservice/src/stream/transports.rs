@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use laravel::stream::{BoxStream, StreamExt, try_stream};
 
 use crate::stream::{
     Envelope, Failure, Hold, Position, Published, Pulled, Range, Reader, StreamStatus, StreamTransport,
@@ -13,7 +15,7 @@ const PAUSE: Duration = Duration::from_millis(10);
 // stays until it's acknowledged, so a failing one comes back first
 #[derive(Default)]
 pub(crate) struct Memory {
-    state: Mutex<State>,
+    state: Arc<Mutex<State>>,
 }
 
 #[derive(Default)]
@@ -99,7 +101,7 @@ impl StreamTransport for Memory {
     async fn pull(&self, reader: &Reader) -> laravel::Result<Vec<Pulled>> {
         let pulled: Vec<Pulled> = {
             let state = lock(&self.state);
-            let batch = reader.batch_count() as usize;
+            let batch = reader.pull_size() as usize;
             let retries = state
                 .retries
                 .get(&(reader.service().to_owned(), reader.stream().to_owned()))
@@ -181,27 +183,42 @@ impl StreamTransport for Memory {
         }))
     }
 
-    async fn read(&self, stream: &str, range: &Range) -> laravel::Result<Vec<Pulled>> {
-        let state = lock(&self.state);
-        let count = if range.count == 0 { usize::MAX } else { range.count as usize };
-        // one application reads the stream: what it acknowledged, up to its first event still waiting
-        let confirmed = state.streams.get(stream).into_iter().flatten().take_while(|kept| kept.acknowledged).count();
+    fn read(&self, stream: &str, range: Range) -> BoxStream<'static, laravel::Result<Pulled>> {
+        let state = Arc::clone(&self.state);
+        let stream = stream.to_owned();
 
-        Ok(state
-            .streams
-            .get(stream)
-            .into_iter()
-            .flatten()
-            .take(if range.acknowledged { confirmed } else { usize::MAX })
-            .filter(|kept| within(kept, range))
-            .take(count)
-            .map(|kept| Pulled {
-                stream: stream.to_owned(),
-                position: kept.position.to_string(),
-                envelope: Some(kept.envelope.clone()),
-                retry: None,
-            })
-            .collect())
+        try_stream! {
+            // one application reads the stream: what it acknowledged, up to its first event still waiting
+            let confirmed = range.acknowledged.then(|| {
+                lock(&state).streams.get(&stream).into_iter().flatten().take_while(|kept| kept.acknowledged).count()
+            });
+            let mut after = 0;
+            loop {
+                // the lock is taken for one event at a time, never across a yield
+                let next = {
+                    let state = lock(&state);
+                    state
+                        .streams
+                        .get(&stream)
+                        .into_iter()
+                        .flatten()
+                        .take(confirmed.unwrap_or(usize::MAX))
+                        .find(|kept| kept.position > after && within(kept, &range))
+                        .map(|kept| Pulled {
+                            stream: stream.clone(),
+                            position: kept.position.to_string(),
+                            envelope: Some(kept.envelope.clone()),
+                            retry: None,
+                        })
+                };
+                let Some(next) = next else {
+                    break;
+                };
+                after = next.position.parse().unwrap_or(u64::MAX);
+                yield next;
+            }
+        }
+        .boxed()
     }
 
     async fn trim(&self, stream: &str, until: &Position) -> laravel::Result<u64> {

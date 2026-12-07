@@ -10,11 +10,11 @@ gestionnaire de processus :
 
 | Commande | Quand | Rôle |
 |---|---|---|
-| `stream:publish` | avec `EVENT_STREAM_PUBLISHER_DRIVER=polling` (le défaut) | envoie ce que le service a émis, depuis l'outbox |
+| `stream:publish` | avec `EVENT_STREAM_PUBLISHER_DRIVER=outbox` (le défaut) | envoie ce qu'un processus mort du service a laissé dans l'outbox |
 | `stream:consume` | si le service lit des événements | les remet à ses handlers ; `--stream=shadows` pour un autre flux que `default`, dans un processus à part |
 
-Sans `stream:publish`, les événements restent dans l'outbox : `stream:monitor` les compte dans « Not
-yet sent ». Arrêtés par Ctrl+C, `stream:publish` et `stream:consume` finissent ce qu'ils ont en cours,
+Chaque processus envoie ce qu'il émet juste après le commit. Sans `stream:publish`, ce qu'un processus
+mort a laissé reste dans l'outbox : `stream:monitor` le compte dans « Not yet sent ». Arrêtés par Ctrl+C, `stream:publish` et `stream:consume` finissent ce qu'ils ont en cours,
 comme `queue:work` finit ses jobs.
 
 ## Planifier
@@ -29,7 +29,7 @@ use laravel::time::{Dates, ToSpan};
 
 #[schedule::tasks]
 fn stream_maintenance(schedule: &mut Schedule) {
-    // avec EVENT_STREAM_PUBLISHER_DRIVER=polling (le défaut)
+    // avec EVENT_STREAM_PUBLISHER_DRIVER=outbox (le défaut)
     schedule.command("stream:prune-publications").daily();
     // avec EVENT_STREAM_CONSUMER_DRIVER=inbox
     schedule.command("stream:prune-consumptions").daily();
@@ -52,8 +52,9 @@ fn stream_maintenance(schedule: &mut Schedule) {
 | `stream:trim` | un flux qui remplit la mémoire de Redis |
 
 `stream:prune-publications` retire les anciennes lignes publiées, jamais celles dont l'envoi reste à faire.
-`stream:prune-consumptions` garde 7 jours : au-delà, un événement relu serait traité de nouveau. Avec
-`direct`, les traitements `handle_once` gardés par le transport expirent d'eux-mêmes après 7 jours.
+`stream:prune-consumptions` garde les lignes `EVENT_STREAM_CONSUMER_HANDLE_ONCE_TIME` (7 jours) :
+au-delà, un événement relu serait traité de nouveau. Avec `direct`, les traitements `handle_once`
+gardés par le transport expirent d'eux-mêmes après la même durée.
 `stream:trim` ne retire que ce que tous les services qui lisent le flux ont confirmé, et rien
 après `--until` : la date de la tâche garde 7 jours, ce que `stream:replay` peut relire. Redis ne connaît un service qu'à son premier
 `stream:consume` : `--services` nomme les services qui lisent le flux, et `stream:trim` ne retire rien
@@ -81,7 +82,7 @@ pub async fn record_signup(event: UserRegistered) -> laravel::Result<()> {
 
 Prenez `block` quand l'ordre compte, ou quand un service pas encore redéployé doit attendre un
 événement qu'il ne sait pas encore lire. Si le service tourne en plusieurs processus, ou peut
-redémarrer pendant qu'un événement bloque, ajoutez `EVENT_STREAM_CONSUMER_SINGLE=true` : sans lui,
+redémarrer pendant qu'un événement bloque, ajoutez `EVENT_STREAM_CONSUMER_SINGLE_ACTIVE=true` : sans lui,
 l'ordre n'est pas garanti entre les processus. Les autres handlers de l'événement, déjà passés, ne
 sont pas relancés : seul celui qui échoue est retenté. `stream:monitor` affiche combien de fois
 l'événement bloquant a été remis au service.

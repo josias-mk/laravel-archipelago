@@ -43,16 +43,20 @@ fn an_unset_variable_takes_the_documented_default() {
     );
     assert_eq!(microservice.transport_driver, "redis");
     assert_eq!(Duration::from(microservice.consumer_wait_time), Duration::from_secs(5));
-    assert_eq!(microservice.consumer_batch_count, 50);
+    assert_eq!(microservice.consumer_pull_size, 50);
     assert_eq!(
         Duration::from(microservice.consumer_takeover_time),
         Duration::from_secs(60)
     );
-    assert!(!microservice.consumer_single);
+    assert!(!microservice.consumer_single_active);
+    assert_eq!(
+        Duration::from(microservice.consumer_handle_once_time),
+        Duration::from_secs(7 * 24 * 3600)
+    );
     assert_eq!(microservice.consumer_on_failure, OnHandleFailure::Block);
     assert_eq!(microservice.consumer_backoff_times, Backoff::default());
     assert_eq!(microservice.consumer_driver, "direct");
-    assert_eq!(microservice.publisher_driver, "polling");
+    assert_eq!(microservice.publisher_driver, "outbox");
     assert_eq!(microservice.archive_disk, "");
 }
 
@@ -149,17 +153,17 @@ async fn notifications_does_not_start_with_an_unknown_publisher() {
     assert!(error.contains("EVENT_STREAM_PUBLISHER_DRIVER is `debezium`"), "{error}");
 }
 
-// polling, the default publisher, lives in its own library: forgotten, the service stops rather than lose its events
+// outbox, the default publisher, lives in its own library: forgotten, the service stops rather than lose its events
 #[tokio::test]
 async fn a_forgotten_publisher_library_stops_the_service_instead_of_losing_its_events() {
     let error = boot_error([
         ("EVENT_STREAM_TRANSPORT_DRIVER", "memory"),
-        ("EVENT_STREAM_PUBLISHER_DRIVER", "polling"),
+        ("EVENT_STREAM_PUBLISHER_DRIVER", "outbox"),
     ])
     .await;
 
     assert!(
-        error.contains("EVENT_STREAM_PUBLISHER_DRIVER is `polling`, which isn't a registered stream publisher"),
+        error.contains("EVENT_STREAM_PUBLISHER_DRIVER is `outbox`, which isn't a registered stream publisher"),
         "{error}"
     );
 }

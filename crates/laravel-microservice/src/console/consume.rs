@@ -18,9 +18,9 @@ pub async fn stream_consume(
     let stream = stream.unwrap_or_else(|| "default".to_owned());
     let streams = laravel::resolve::<Streams>().await?;
     let transport = streams.transport(&stream).await?;
-    if microservice.consumer_single && !transport.keeps_a_single_reader() {
+    if microservice.consumer_single_active && !transport.keeps_a_single_reader() {
         return Err(laravel::Error::msg(format!(
-            "EVENT_STREAM_CONSUMER_SINGLE is true, but the `{}` stream driver can't keep a single reader",
+            "EVENT_STREAM_CONSUMER_SINGLE_ACTIVE is true, but the `{}` stream driver can't keep a single reader",
             microservice.stream_driver(&stream)?
         )));
     }

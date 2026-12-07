@@ -16,9 +16,9 @@ pub struct Reader {
     stream: String,
     shutdown: Shutdown,
     wait_time: Duration,
-    batch_count: u32,
+    pull_size: u32,
     takeover_time: Duration,
-    single: bool,
+    single_active: bool,
     alive: Arc<()>,
 }
 
@@ -42,9 +42,9 @@ impl Reader {
             stream: stream.to_owned(),
             shutdown,
             wait_time: Duration::from(microservice.consumer_wait_time),
-            batch_count: microservice.consumer_batch_count,
+            pull_size: microservice.consumer_pull_size,
             takeover_time: Duration::from(microservice.consumer_takeover_time),
-            single: microservice.consumer_single,
+            single_active: microservice.consumer_single_active,
             alive: Arc::new(()),
         }
     }
@@ -80,9 +80,9 @@ impl Reader {
         self.wait_time
     }
 
-    // EVENT_STREAM_CONSUMER_BATCH_COUNT: how many events a pull takes at once
-    pub fn batch_count(&self) -> u32 {
-        self.batch_count
+    // EVENT_STREAM_CONSUMER_PULL_SIZE: how many events a pull takes at once
+    pub fn pull_size(&self) -> u32 {
+        self.pull_size
     }
 
     // EVENT_STREAM_CONSUMER_TAKEOVER_TIME: how long what a process holds stays its own without a renewal
@@ -90,8 +90,7 @@ impl Reader {
         self.takeover_time
     }
 
-    // EVENT_STREAM_CONSUMER_SINGLE: one process of the service reads at a time
-    pub fn single(&self) -> bool {
-        self.single
-    }
-}
+    // EVENT_STREAM_CONSUMER_SINGLE_ACTIVE: one process of the service reads at a time
+    pub fn single_active(&self) -> bool {
+        self.single_active
+    }}

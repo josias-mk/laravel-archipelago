@@ -1,4 +1,5 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::Duration;
 
 use laravel::config::{Config, Env};
 use laravel::console::Signal;
@@ -49,6 +50,24 @@ pub async fn send_welcome(event: UserInvited, trouble: Inject<Trouble>) -> larav
     Ok(())
 }
 
+// notifications reminds each user who hasn't come back, through a slow mail server
+#[derive(Debug, Clone, Event, Serialize, Deserialize)]
+#[event(name = "iam.user.reminded")]
+pub struct UserReminded {
+    pub user_id: i64,
+}
+
+#[derive(Default)]
+pub struct Reminders(AtomicU32);
+
+#[stream_handler]
+pub async fn send_reminder(_event: UserReminded, reminders: Inject<Reminders>) -> laravel::Result<()> {
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    reminders.0.fetch_add(1, Ordering::SeqCst);
+
+    Ok(())
+}
+
 // notifications stops writing to an erased user; it gives up when that fails
 #[derive(Debug, Clone, Event, Serialize, Deserialize)]
 #[event(name = "iam.user.erased")]
@@ -63,6 +82,15 @@ pub async fn forget_user(_event: UserErased) -> laravel::Result<()> {
 
 // each test has its own SQLite file, migrated like an application's database; the inbox comes from the library
 fn notifications() -> Application {
+    notifications_with("60")
+}
+
+// a row its process doesn't renew for a second goes to the next process
+fn notifications_taking_over_after_a_second() -> Application {
+    notifications_with("1")
+}
+
+fn notifications_with(takeover_time: &str) -> Application {
     let database = format!(
         "sqlite://{}/consumptions-{}.db?mode=rwc",
         env!("CARGO_TARGET_TMPDIR"),
@@ -77,6 +105,7 @@ fn notifications() -> Application {
             ("EVENT_STREAM_TRANSPORT_DRIVER", "memory"),
             ("EVENT_STREAM_PUBLISHER_DRIVER", "direct"),
             ("EVENT_STREAM_CONSUMER_DRIVER", "inbox"),
+            ("EVENT_STREAM_CONSUMER_TAKEOVER_TIME", takeover_time),
         ])
         .with_providers(|providers| {
             providers.add(MicroserviceServiceProvider);
@@ -87,6 +116,7 @@ fn notifications() -> Application {
         })
         .with_services(|app| {
             app.instance(Trouble::default());
+            app.instance(Reminders::default());
         })
         .create()
 }
@@ -221,6 +251,23 @@ async fn a_row_a_dead_process_left_is_taken_over_after_the_takeover_time(app: Ap
 
     assert_eq!(welcomes().await?, [42]);
     assert_eq!(statuses().await?, ["handled", "pending"]);
+
+    Ok(())
+}
+
+#[laravel::test(app = notifications_taking_over_after_a_second)]
+async fn a_reminder_longer_than_the_takeover_time_is_sent_once(app: Application) -> laravel::Result<()> {
+    migrated(&app).await?;
+
+    UserReminded { user_id: 42 }.emit().await?;
+    // the second process looks at the row once the first one has held it longer than the takeover time
+    tokio::join!(consume(&app), async {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        consume(&app).await;
+    });
+
+    assert_eq!(laravel::resolve::<Reminders>().await?.0.load(Ordering::SeqCst), 1);
+    assert_eq!(statuses().await?, ["handled"]);
 
     Ok(())
 }

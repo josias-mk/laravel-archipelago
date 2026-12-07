@@ -72,7 +72,7 @@ consumer direct            handler send_welcome        votre transport
 | Méthode | Ce qu'elle doit faire |
 |---|---|
 | `publish` | écrire en JSON, sans les transformer, les enveloppes d'un même flux, dans l'ordre, et s'arrêter au premier refus, pour qu'aucun événement ne passe devant un refusé ; rendre la place que le serveur a donnée à chaque envoyé, s'il en donne une, et l'erreur du refus. Le flux est celui de l'enveloppe (`stream`) |
-| `pull` | rendre les prochains événements du flux `reader.stream()` pour ce processus, et ceux que `retry_failure` a renvoyés au service ; d'abord ce que ce processus tient déjà, puis ce qu'un processus mort a laissé depuis `reader.takeover_time()`, puis les nouveaux, au plus `reader.batch_count()`. Sans événement, attendre au plus `reader.wait_time()` puis rendre une liste vide |
+| `pull` | rendre les prochains événements du flux `reader.stream()` pour ce processus, et ceux que `retry_failure` a renvoyés au service ; d'abord ce que ce processus tient déjà, puis ce qu'un processus mort a laissé depuis `reader.takeover_time()`, puis les nouveaux, au plus `reader.pull_size()`. Sans événement, attendre au plus `reader.wait_time()` puis rendre une liste vide |
 | `renew` | redire au serveur que ce processus tient encore ces événements ; `Lost` pour un événement qu'un autre a repris, sans jamais le lui reprendre |
 | `acknowledge` | confirmer : l'événement ne revient plus ; `Lost` s'il n'était plus à ce processus, sans rien confirmer |
 | `release` | rendre : l'événement revient au prochain `pull` |
@@ -148,7 +148,7 @@ async fn record_failure(&self, service: &str, failure: &Failure) -> laravel::Res
 async fn failures(&self, service: &str, stream: &str) -> laravel::Result<Vec<Failure>>;
 async fn forget_failure(&self, service: &str, failure: &Failure) -> laravel::Result<bool>;
 async fn retry_failure(&self, service: &str, failure: &Failure) -> laravel::Result<bool>;
-async fn read(&self, stream: &str, range: &Range) -> laravel::Result<Vec<Pulled>>;
+fn read(&self, stream: &str, range: Range) -> BoxStream<'static, laravel::Result<Pulled>>;
 async fn trim(&self, stream: &str, until: &Position) -> laravel::Result<u64>;
 async fn was_handled(&self, service: &str, envelope: &Envelope, handler: &str) -> laravel::Result<bool>;
 async fn record_handled(&self, service: &str, envelope: &Envelope, handler: &str, ttl: Duration) -> laravel::Result<()>;
@@ -157,7 +157,7 @@ async fn record_handled(&self, service: &str, envelope: &Envelope, handler: &str
 | Méthode | Active | Sans elle |
 |---|---|---|
 | `leave` | un arrêt propre de `stream:consume` | ce que le processus tenait attend le délai de reprise |
-| `keeps_a_single_reader` | `EVENT_STREAM_CONSUMER_SINGLE=true` | `stream:consume` refuse de lire |
+| `keeps_a_single_reader` | `EVENT_STREAM_CONSUMER_SINGLE_ACTIVE=true` | `stream:consume` refuse de lire |
 | `skip_oldest`, `skip_until` | `stream:skip` | la commande échoue |
 | `status` | `stream:monitor` | le retard du service s'affiche comme inconnu |
 | `record_failure`, `failures`, `forget_failure`, `retry_failure` | `defer` avec `direct`, et les commandes des échecs | un échec `defer` n'est pas gardé : l'événement revient, comme avec `block` |
@@ -174,14 +174,18 @@ relances simultanées ne le renvoient qu'une fois. `record_handled` garde la ré
 services qui lisent le flux n'a pas confirmé ; `range.until` et `until` ne font que les arrêter plus tôt.
 Le pilote compare lui-même les deux limites : lui seul sait ordonner ses positions.
 
-Un pilote qui répond `true` à `keeps_a_single_reader` lit seul quand `reader.single()` est
+`read` rend les événements un à un. Le pilote les demande à son serveur comme celui-ci le permet : par
+un curseur s'il en a un, sinon par lots dont il fixe lui-même la taille, comme le pilote Redis avec
+`EVENT_STREAM_TRANSPORT_REDIS_READ_SIZE`. La commande qui lit ne garde qu'un événement à la fois.
+
+Un pilote qui répond `true` à `keeps_a_single_reader` lit seul quand `reader.single_active()` est
 vrai : le pilote Redis prend une clé de verrou, un pilote RabbitMQ prendrait l'option « Single Active
 Consumer » du serveur. En prenant la main, il reprend ce que le service avait en cours avant de lire
 les nouveaux événements.
 
 Le `Reader` porte aussi les réglages de lecture communs à tous les pilotes, que chacun applique avec
 les moyens de son serveur : `reader.wait_time()` (attente d'un nouvel événement),
-`reader.batch_count()` (événements tirés à la fois) et `reader.takeover_time()` (délai avant de
+`reader.pull_size()` (événements pris à chaque `pull`) et `reader.takeover_time()` (délai avant de
 reprendre ce qu'un processus arrêté tenait).
 
 `stream:trim`, `stream:export` et `stream:replay` ajoutent chacune la leur, de la même façon.
@@ -671,15 +675,15 @@ pub trait Publisher: Send + Sync + 'static {
 
 | Publisher | Fourni par | Ce qu'il fait |
 |---|---|---|
-| `polling` | `laravel-microservice-stream-publisher-polling`, défaut | écrit l'outbox dans la transaction ; sa commande `stream:publish` la lit dans l'ordre de `id` et envoie |
+| `outbox` | `laravel-microservice-stream-publisher-outbox`, défaut | écrit l'outbox dans la transaction et envoie juste après le commit ; sa commande `stream:publish` reprend ce qu'un processus mort a laissé |
 | `direct` | le cœur | envoie après le commit, sans outbox |
-| un autre | une bibliothèque | par exemple une outbox réveillée par `NOTIFY` de PostgreSQL |
+| un autre | une bibliothèque | par exemple une outbox lue dans le journal de la base, comme Debezium |
 
 Pour envoyer, un publisher appelle `laravel_microservice::stream::send(&enveloppes)`, qui passe par le
 transport choisi et rend un `Published`. Un publisher qui envoie plus tard apporte sa propre commande,
-comme `polling` apporte `stream:publish`, et ses tables par ses propres migrations. Ses réglages
+comme `outbox` apporte `stream:publish`, et ses tables par ses propres migrations. Ses réglages
 (pause, attentes entre deux essais) portent son nom : `EVENT_STREAM_PUBLISHER_{NOM}_…`, comme
-`EVENT_STREAM_PUBLISHER_POLLING_SLEEP_TIME`.
+`EVENT_STREAM_PUBLISHER_OUTBOX_SLEEP_TIME`.
 
 ### Les consumers
 

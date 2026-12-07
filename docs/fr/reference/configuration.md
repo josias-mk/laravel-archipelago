@@ -8,7 +8,8 @@ Les réglages du cœur sont ici. Chaque transport a les siens sur sa page :
 Chaque nom dit à qui appartient le réglage : `RPC_` ou `EVENT_STREAM_`, puis la partie du paquet
 (`TRANSPORT`, `CONSUMER` pour la réception, `PUBLISHER` pour l'envoi, `ARCHIVE`), puis le
 pilote quand le réglage n'existe que pour lui. Une durée finit par `_TIME` (sauf `TIMEOUT` et `TTL`),
-une liste de durées par `_TIMES`, un nombre par `_COUNT`.
+une liste de durées par `_TIMES`, un nombre par `_COUNT`, et le nombre d'éléments qu'une opération
+demande à la fois par le nom de l'opération suivi de `_SIZE` (`PULL_SIZE`, `READ_SIZE`, `PUSH_SIZE`).
 
 | Variable | Défaut | Rôle |
 |---|---|---|
@@ -21,18 +22,20 @@ une liste de durées par `_TIMES`, un nombre par `_COUNT`.
 | `RPC_BREAKER_OPEN_TIME` | 10 s | durée de la mise à l'écart |
 | `EVENT_STREAM_TRANSPORT_DRIVER` | `redis` | vers quel serveur partent les événements |
 | `EVENT_STREAM_CONSUMER_WAIT_TIME` | 5 s | attente d'un nouvel événement, interrompue dès qu'il arrive |
-| `EVENT_STREAM_CONSUMER_BATCH_COUNT` | 50 | événements lus à la fois |
+| `EVENT_STREAM_CONSUMER_PULL_SIZE` | 50 | événements qu'un processus prend à chaque `pull`, et garde jusqu'à les confirmer |
 | `EVENT_STREAM_CONSUMER_TAKEOVER_TIME` | 60 s | délai avant qu'un autre processus reprenne ce qu'un processus arrêté tenait |
-| `EVENT_STREAM_CONSUMER_SINGLE` | `false` | un seul processus du service lit à la fois |
+| `EVENT_STREAM_CONSUMER_SINGLE_ACTIVE` | `false` | un seul processus du service lit à la fois |
+| `EVENT_STREAM_CONSUMER_HANDLE_ONCE_TIME` | 7 jours | durée pendant laquelle un événement déjà traité, reçu de nouveau, n'est pas retraité : marques `handle_once` de `direct`, lignes de `inbox` |
 | `EVENT_STREAM_CONSUMER_ON_FAILURE` | `block` | conduite quand un handler a épuisé ses essais : `block`, `skip` ou `defer` |
 | `EVENT_STREAM_CONSUMER_BACKOFF_TIMES` | `2,4,8,16,32,60` | secondes d'attente avant chaque nouvel essai ; la dernière se répète |
 | `EVENT_STREAM_CONSUMER_DRIVER` | `direct` | comment le service reçoit : `direct`, `inbox` |
-| `EVENT_STREAM_PUBLISHER_DRIVER` | `polling` | comment ils partent : `polling` (outbox), `direct` |
-| `EVENT_STREAM_PUBLISHER_POLLING_SLEEP_TIME` | 3 s | `polling` : pause de `stream:publish` quand l'outbox est vide |
-| `EVENT_STREAM_PUBLISHER_POLLING_BACKOFF_TIMES` | `2,4,8,16,32,60` | `polling` : secondes d'attente avant de renvoyer un événement qui n'est pas parti ; la dernière se répète |
-| `EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER` | `database` | `polling` : où les `stream:publish` d'un service notent lequel envoie chaque flux : `database` (la table `event_stream_publication_relays`) ou `redis` |
-| `EVENT_STREAM_PUBLISHER_POLLING_RELAY_REDIS_CONNECTION` | `shared` | avec `redis` : la connexion, commune aux instances du service ; une clé par flux et par service, `stream:{stream}:{service}:relay`, dont le début suit `EVENT_STREAM_TRANSPORT_REDIS_PREFIX` |
-| `EVENT_STREAM_PUBLISHER_POLLING_TIMEOUT` | 30 s | `polling` : attente maximale de la réponse du serveur pour un lot ; au-delà, le lot compte comme raté. Un flux reste tenu au plus le double |
+| `EVENT_STREAM_PUBLISHER_DRIVER` | `outbox` | comment ils partent : `outbox`, `direct` |
+| `EVENT_STREAM_PUBLISHER_OUTBOX_SLEEP_TIME` | 3 s | `outbox` : pause de `stream:publish` quand aucun processus mort n'a rien laissé |
+| `EVENT_STREAM_PUBLISHER_OUTBOX_PUSH_SIZE` | 100 | `outbox` : lignes de l'outbox d'un flux que chaque envoi prend |
+| `EVENT_STREAM_PUBLISHER_OUTBOX_BACKOFF_TIMES` | `2,4,8,16,32,60` | `outbox` : secondes d'attente avant de renvoyer un événement qui n'est pas parti ; la dernière se répète |
+| `EVENT_STREAM_PUBLISHER_OUTBOX_RELAY_DRIVER` | `database` | `outbox` : où les `stream:publish` d'un service notent lequel envoie chaque flux : `database` (la table `event_stream_publication_relays`) ou `redis` |
+| `EVENT_STREAM_PUBLISHER_OUTBOX_RELAY_REDIS_CONNECTION` | `shared` | avec `redis` : la connexion, commune aux instances du service ; une clé par flux et par service, `stream:{stream}:{service}:relay`, dont le début suit `EVENT_STREAM_TRANSPORT_REDIS_PREFIX` |
+| `EVENT_STREAM_PUBLISHER_OUTBOX_TIMEOUT` | 30 s | `outbox` : attente maximale de la réponse du serveur pour un lot ; au-delà, le lot compte comme raté. Un événement, ou un flux repris par `stream:publish`, reste tenu au plus le double |
 | `EVENT_STREAM_ARCHIVE_DISK` | vide | disque de Laravel Rust des exports ; vide, celui de `FILESYSTEM_DISK` |
 
 - **`RPC_TIMEOUT`**, **`RPC_BREAKER_FAILURE_COUNT`** et **`RPC_BREAKER_OPEN_TIME`** valent pour tout
@@ -47,35 +50,36 @@ une liste de durées par `_TIMES`, un nombre par `_COUNT`.
 - **Les attentes** : avec `2,4,8`, le handler est retenté 2 s après le premier échec, 4 s après le
   deuxième, puis toutes les 8 s. Avec `block`, les essais ne s'arrêtent pas, et `stream:skip` débloque le
   service ; avec `skip` et `defer`, ils s'arrêtent après `tries` (1 par défaut). Une valeur illisible
-  empêche le service de démarrer ; de même pour `EVENT_STREAM_PUBLISHER_POLLING_BACKOFF_TIMES`.
+  empêche le service de démarrer ; de même pour `EVENT_STREAM_PUBLISHER_OUTBOX_BACKOFF_TIMES`.
 - **`EVENT_STREAM_CONSUMER_DRIVER=direct`** traite chaque événement dès qu'il le tire, puis le confirme :
   le transport le garde entre-temps, rien ne se perd. Ses échecs `defer` et ses traitements
   `handle_once` sont gardés par le transport. `inbox` écrit d'abord l'événement dans la table du service ;
   il vient de la bibliothèque `laravel-microservice-stream-consumer-inbox`. Un consumer choisi mais non
   enregistré empêche le service de démarrer.
-- **`EVENT_STREAM_CONSUMER_WAIT_TIME`**, **`EVENT_STREAM_CONSUMER_BATCH_COUNT`** et
+- **`EVENT_STREAM_CONSUMER_WAIT_TIME`**, **`EVENT_STREAM_CONSUMER_PULL_SIZE`** et
   **`EVENT_STREAM_CONSUMER_TAKEOVER_TIME`** valent pour tous les pilotes ; chacun les applique avec les
   moyens de son serveur : [Redis](/fr/reference/stream-redis).
-- **`EVENT_STREAM_CONSUMER_SINGLE=true`** garde l'ordre de `block` même quand le service tourne en
+- **`EVENT_STREAM_CONSUMER_SINGLE_ACTIVE=true`** garde l'ordre de `block` même quand le service tourne en
   plusieurs processus, et après un redémarrage. Tous les processus du service doivent avoir la même
   valeur. Un pilote qui ne sait pas tenir un lecteur unique fait échouer `stream:consume` : voir
   [écrire un pilote](/fr/extend/driver).
 - **`EVENT_STREAM_TRANSPORT_DRIVER`** vaut `redis` par défaut, comme `RPC_DRIVER` vaut `http` : un
   service qui oublie d'ajouter la bibliothèque `laravel-microservice-stream-transport-redis` refuse de
   démarrer au lieu de perdre ses événements.
-- **`EVENT_STREAM_PUBLISHER_DRIVER=polling`** écrit chaque événement dans l'outbox, dans la transaction
-  de l'appelant, et `stream:publish` l'envoie ; `direct` l'envoie après le commit, sans outbox, et le
+- **`EVENT_STREAM_PUBLISHER_DRIVER=outbox`** écrit chaque événement dans l'outbox, dans la transaction
+  de l'appelant, puis l'envoie juste après le commit ; `stream:publish` reprend ce qu'un processus mort
+  a laissé ; `direct` l'envoie après le commit, sans outbox, et le
   perd si le processus s'arrête avant. Voir
-  [ce que le paquet garantit](/fr/talk/events#ce-que-le-paquet-garantit). `polling` vient de la
-  bibliothèque `laravel-microservice-stream-publisher-polling`, avec ses réglages
-  `EVENT_STREAM_PUBLISHER_POLLING_*` : un service qui l'oublie refuse de démarrer au lieu de perdre ses
+  [ce que le paquet garantit](/fr/talk/events#ce-que-le-paquet-garantit). `outbox` vient de la
+  bibliothèque `laravel-microservice-stream-publisher-outbox`, avec ses réglages
+  `EVENT_STREAM_PUBLISHER_OUTBOX_*` : un service qui l'oublie refuse de démarrer au lieu de perdre ses
   événements. Une valeur illisible de ces réglages empêche le service de démarrer, même s'il envoie
   avec `direct`, dès que la bibliothèque est enregistrée.
 - **`RPC_DRIVER`** doit nommer un pilote d'appels enregistré, dès que le service en a enregistré un :
   sinon il refuse de démarrer et liste ceux qu'il a. Un service sans aucun pilote d'appels, qui n'appelle
   personne, démarre quelle que soit la valeur.
 - Une valeur illisible d'un réglage à choix fermé (`EVENT_STREAM_CONSUMER_ON_FAILURE`,
-  `EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER`) ou d'une liste d'attentes empêche le service de
+  `EVENT_STREAM_PUBLISHER_OUTBOX_RELAY_DRIVER`) ou d'une liste d'attentes empêche le service de
   démarrer. Laravel Rust signale alors tous les réglages illisibles d'un coup.
 - **`EVENT_STREAM_TRANSPORT_DRIVER=memory`** garde les événements dans le processus : pour les tests,
   qui le règlent eux-mêmes. `discard` les
@@ -171,8 +175,8 @@ et `stream:consume --stream=…` refuse de démarrer. Avec Redis, un flux lit et
 
 | Table | Créée avec | Contenu |
 |---|---|---|
-| `event_stream_publications` | `migrate`, avec `EVENT_STREAM_PUBLISHER_DRIVER=polling` (le défaut) | l'outbox de `polling` : les événements émis, avec leur état d'envoi |
-| `event_stream_publication_relays` | `migrate`, avec `polling` et `EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER=database` (le défaut) | une ligne par flux : le `stream:publish` qui l'envoie en ce moment |
+| `event_stream_publications` | `migrate`, avec `EVENT_STREAM_PUBLISHER_DRIVER=outbox` (le défaut) | l'outbox : les événements émis, avec leur état d'envoi |
+| `event_stream_publication_relays` | `migrate`, avec `outbox` et `EVENT_STREAM_PUBLISHER_OUTBOX_RELAY_DRIVER=database` (le défaut) | une ligne par flux : le `stream:publish` qui l'envoie en ce moment |
 | `event_stream_consumptions` | `migrate`, avec `EVENT_STREAM_CONSUMER_DRIVER=inbox` | l'inbox : les événements reçus, un par handler, avec leur état de traitement |
 
 Un champ qui désigne autre chose que la ligne commence par le nom de cette chose (`event_name`,
@@ -199,8 +203,10 @@ Champs de `event_stream_publications` : `id` (clé, nombre croissant donné par 
 d'envoi), `event_id` (l'identifiant de l'événement, celui de l'enveloppe), `event_name`, `stream_name`,
 `envelope` (l'enveloppe entière, destinataires et en-têtes compris), `emitted_at`, `published_at` (vide
 tant que l'événement n'est pas parti), `stream_position` (la place que le serveur a donnée à
-l'événement, par exemple l'identifiant d'entrée Redis `1733130000000-0`), `failure_count` (les envois
-ratés), `last_error`. L'ordre d'envoi suit `id` plutôt qu'une date : deux instances n'ont jamais tout
+l'événement, par exemple l'identifiant d'entrée Redis `1733130000000-0`), `held_by` (le processus qui
+envoie l'événement : celui qui l'a émis, ou un `stream:publish` qui l'a repris), `held_until` (la fin de
+sa tenue, prolongée à chaque essai ; passée, un `stream:publish` peut le reprendre). L'ordre d'envoi suit
+`id` plutôt qu'une date : deux instances n'ont jamais tout
 à fait la même heure, et la base, elle, numérote dans l'ordre des écritures.
 
 Champs de `event_stream_publication_relays` : `stream_name` (clé), `relay_id` (le `stream:publish` qui
@@ -208,7 +214,7 @@ envoie le flux, le *relais* du motif de l'outbox : un identifiant tiré à son d
 `iam:7f3a…` ; vide quand personne ne l'envoie), `expires_at` (l'heure où un autre relais peut le
 prendre s'il n'a pas été rendu, par exemple parce que le processus est mort).
 
-La bibliothèque `polling` déclare elle-même les migrations de ses tables, selon ces réglages : `migrate`
+La bibliothèque `laravel-microservice-stream-publisher-outbox` déclare elle-même les migrations de ses tables, selon ces réglages : `migrate`
 ne crée que celles dont le service a besoin. `stream:publish` refuse de démarrer quand l'une d'elles
 manque, et demande de lancer `migrate`.
 

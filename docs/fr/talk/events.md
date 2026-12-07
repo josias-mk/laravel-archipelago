@@ -35,7 +35,7 @@ L'événement ne porte que l'identifiant. Un service qui a besoin du nom ou de l
 sa [copie](/fr/talk/copies), tenue à jour, au lieu de les recopier depuis un événement qui peut être
 traité longtemps après.
 
-Par défaut, l'événement est écrit en base avec l'inscription, puis envoyé par `stream:publish` : aucune
+Par défaut, l'événement est écrit en base avec l'inscription, puis envoyé juste après le commit : aucune
 inscription ne se perd ([ce que le paquet garantit](#ce-que-le-paquet-garantit)).
 
 ## iam annonce
@@ -279,38 +279,41 @@ pas.** C'est le rôle du publisher, choisi par `EVENT_STREAM_PUBLISHER_DRIVER`. 
 l'événement doivent être écrits ensemble : sinon une inscription peut exister sans jamais être
 annoncée, ou être annoncée sans exister.
 
-**`polling` (défaut)** suit le motif *transactional outbox* : `emit()` écrit l'événement dans la table
-`event_stream_publications` (l'outbox), dans la même transaction que les données. La commande
-`stream:publish`, à faire tourner comme `queue:work`, lit l'outbox dans l'ordre d'écriture et envoie
-chaque événement au transport (le *polling publisher* de microservices.io) :
+**`outbox` (défaut)** suit le motif *transactional outbox* : `emit()` écrit l'événement dans la table
+`event_stream_publications` (l'outbox), dans la même transaction que les données, et le processus qui
+l'a écrit l'envoie juste après le commit, comme NServiceBus et Wolverine. La ligne ne dit que qui tient
+l'événement : tant que ce processus vit, il le renvoie lui-même ; s'il meurt, `stream:publish` le
+reprend.
 
 ```
-iam : transaction { INSERT users (Ada) ; INSERT event_stream_publications (Ada inscrite) } → COMMIT
-stream:publish : pour chaque flux qui a des événements en attente
-  prend le flux, si aucun autre stream:publish ne le tient ; sinon il passe
-  lit jusqu'à 100 événements du flux, dans l'ordre de `id`, et les envoie en un lot
+iam : transaction { INSERT users (Ada) ; INSERT event_stream_publications (Ada, tenue par iam) } → COMMIT
+iam, juste après le commit : Ada rejoint la file de son flux, en mémoire
+  envoie la file dans l'ordre de `id`, jusqu'à EVENT_STREAM_PUBLISHER_OUTBOX_PUSH_SIZE (100) à la fois
   envoyés      → published_at, stream_position (la place donnée par le serveur), en une écriture
-  premier raté → failure_count + 1, last_error ; ceux qui le suivent restent derrière lui ;
-                 nouvel essai après les attentes de EVENT_STREAM_PUBLISHER_POLLING_BACKOFF_TIMES
-  rend le flux
-outbox vide  → pause de EVENT_STREAM_PUBLISHER_POLLING_SLEEP_TIME (3 s), comme `queue:work --sleep`
+  premier raté → ceux qui le suivent restent derrière lui ; nouvel essai après les attentes de
+                 EVENT_STREAM_PUBLISHER_OUTBOX_BACKOFF_TIMES ; iam prolonge sa tenue à chaque essai
+iam meurt : sa tenue n'est plus prolongée, et finit au plus 2 × EVENT_STREAM_PUBLISHER_OUTBOX_TIMEOUT
+stream:publish : prend les lignes dont la tenue est finie, flux par flux, et les envoie de la même façon ;
+  sans rien à reprendre, pause de EVENT_STREAM_PUBLISHER_OUTBOX_SLEEP_TIME (3 s)
 ```
 
-Plusieurs `stream:publish` peuvent tourner, sur plusieurs machines : un seul envoie un flux donné à la
-fois. Celui qui le tient est noté dans la base de l'outbox (table `event_stream_publication_relays`), ou
-dans Redis avec `EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER=redis`. Un lot qui n'a pas de réponse du
-serveur en `EVENT_STREAM_PUBLISHER_POLLING_TIMEOUT` (30 s) compte comme raté. Un `stream:publish` qui
-meurt en plein lot garde son flux au plus le double (60 s), puis un autre le reprend.
+Un événement part donc juste après son commit, quelle que soit la base. Plusieurs `stream:publish`
+peuvent tourner, sur plusieurs machines : un seul reprend un flux donné à la fois. Celui qui le tient
+est noté dans la base de l'outbox (table `event_stream_publication_relays`), ou dans Redis avec
+`EVENT_STREAM_PUBLISHER_OUTBOX_RELAY_DRIVER=redis`. Un lot qui n'a pas de réponse du serveur en
+`EVENT_STREAM_PUBLISHER_OUTBOX_TIMEOUT` (30 s) compte comme raté.
 
-`polling`, sa commande et ses tables viennent de la bibliothèque
-`laravel-microservice-stream-publisher-polling` : le service ajoute
+L'ordre d'un flux est gardé dans un même processus : un événement raté retient ceux que ce processus a
+émis après lui. Deux processus qui émettent dans le même flux envoient chacun le leur.
+
+`outbox`, sa commande et ses tables viennent de la bibliothèque
+`laravel-microservice-stream-publisher-outbox` : le service ajoute
 [son fournisseur](/fr/understand/service#les-fournisseurs), et `migrate` crée ses tables.
 
-Un événement part donc au plus `EVENT_STREAM_PUBLISHER_POLLING_SLEEP_TIME` après son commit. Si `stream:publish` ne
-tourne pas, rien ne part : `stream:monitor` affiche les publications en attente. Si le processus s'arrête
-entre l'envoi et la mise à jour de la ligne, l'événement repart une seconde fois avec le même `id`
-dans son enveloppe : un handler `handle_once` l'ignore, les autres doivent supporter de le recevoir
-deux fois.
+Si `stream:publish` ne tourne pas, ce qu'un processus mort a laissé ne part pas : `stream:monitor`
+l'affiche dans les publications en attente. Si un processus s'arrête entre l'envoi et la mise à jour de
+la ligne, l'événement repart une seconde fois avec le même `id` dans son enveloppe : un handler
+`handle_once` l'ignore, les autres doivent supporter de le recevoir deux fois.
 
 **`direct`** envoie l'événement juste après le commit, sans outbox, comme laravel-streamer. Il ne
 demande ni table, ni `stream:publish`. Mais si le processus s'arrête ou si le transport ne répond pas
@@ -368,7 +371,7 @@ qui reçoit. Chaque méthode fait passer la suite par `next.run()`, et peut agir
 ```
 iam                                                      analytics
  emit(Ada) ─► [emitting] ─► publisher                     consumer ─► [receiving] ─────────────────────┐
-                               │ polling : outbox           pull(Ada)                                   │
+                               │ outbox                     pull(Ada)                                   │
  stream:publish ─► [publishing] ─► transport ─► flux ───────►  ├─► [handling] ─► record_signup(Ada)    │
                                                                └─► acknowledge(Ada) ◄───────────────────┘
 ```

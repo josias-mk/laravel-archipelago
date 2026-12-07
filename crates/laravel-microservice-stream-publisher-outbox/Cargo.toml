@@ -1,5 +1,5 @@
 [package]
-name = "laravel-microservice-stream-publisher-polling"
+name = "laravel-microservice-stream-publisher-outbox"
 description = "Events written in the service's database with its own work, then sent by stream:publish, for laravel-microservice."
 version.workspace = true
 edition.workspace = true

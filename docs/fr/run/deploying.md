@@ -8,7 +8,7 @@ déploiement doit garantir, quel que soit l'outil.
 | Processus | Commande | Quand |
 |---|---|---|
 | serveur | `./notifications` | toujours |
-| publication | `./notifications stream:publish` | s'il émet des événements, avec `EVENT_STREAM_PUBLISHER_DRIVER=polling` (le défaut) |
+| publication | `./notifications stream:publish` | s'il émet des événements, avec `EVENT_STREAM_PUBLISHER_DRIVER=outbox` (le défaut) |
 | consommateur | `./notifications stream:consume` | s'il écoute des événements |
 | file | `./notifications queue:work` | s'il met des jobs en file |
 | planification | `./notifications schedule:run` | chaque minute |

@@ -13,7 +13,7 @@ un nom, l'adresse de ceux qu'il appelle et un Redis commun.
 laravel-microservice = "0.1"
 laravel-microservice-rpc-http = "0.1"
 laravel-microservice-stream-transport-redis = "0.1"
-laravel-microservice-stream-publisher-polling = "0.1"
+laravel-microservice-stream-publisher-outbox = "0.1"
 common = { path = "../../common" }
 ```
 
@@ -28,7 +28,7 @@ use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
 use laravel_microservice::MicroserviceServiceProvider;
 use laravel_microservice_rpc_http::RpcHttpServiceProvider;
-use laravel_microservice_stream_publisher_polling::PollingPublisherServiceProvider;
+use laravel_microservice_stream_publisher_outbox::OutboxPublisherServiceProvider;
 use laravel_microservice_stream_transport_redis::RedisStreamServiceProvider;
 
 use crate::config::microservice::microservice;
@@ -39,7 +39,7 @@ pub fn configure() -> ApplicationBuilder {
             providers.add(MicroserviceServiceProvider);
             providers.add(RpcHttpServiceProvider);
             providers.add(RedisStreamServiceProvider);
-            providers.add(PollingPublisherServiceProvider);
+            providers.add(OutboxPublisherServiceProvider);
             providers.add(FoundationServiceProvider);
         })
         .with_config(microservice)
@@ -49,9 +49,9 @@ pub fn configure() -> ApplicationBuilder {
 `FoundationServiceProvider` vient de [`common`](/fr/talk/common#ce-que-foundation-ajoute) : il ajoute
 à chaque service ce que tous partagent.
 
-`PollingPublisherServiceProvider` envoie les événements émis par une outbox, le choix par défaut. Il
+`OutboxPublisherServiceProvider` envoie les événements émis par une outbox, le choix par défaut. Il
 apporte ses tables : `migrate` crée l'outbox, et la table des relais avec
-`EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER=database` (le défaut). Le service n'écrit aucune migration
+`EVENT_STREAM_PUBLISHER_OUTBOX_RELAY_DRIVER=database` (le défaut). Le service n'écrit aucune migration
 pour elles.
 
 Un service qui envoie avec `EVENT_STREAM_PUBLISHER_DRIVER=direct` n'ajoute pas la bibliothèque, et

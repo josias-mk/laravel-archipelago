@@ -4,6 +4,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
+use laravel::stream::BoxStream;
 use laravel::config::Config;
 use laravel::container::Container;
 
@@ -44,7 +45,7 @@ pub trait AnyStreamTransport: Send + Sync {
 
     fn status<'a>(&'a self, service: &'a str, stream: &'a str) -> BoxFuture<'a, laravel::Result<Option<StreamStatus>>>;
 
-    fn read<'a>(&'a self, stream: &'a str, range: &'a Range) -> BoxFuture<'a, laravel::Result<Vec<Pulled>>>;
+    fn read(&self, stream: &str, range: Range) -> BoxStream<'static, laravel::Result<Pulled>>;
 
     fn trim<'a>(&'a self, stream: &'a str, until: &'a Position) -> BoxFuture<'a, laravel::Result<u64>>;
 
@@ -122,8 +123,8 @@ impl<T: StreamTransport> AnyStreamTransport for T {
         Box::pin(StreamTransport::status(self, service, stream))
     }
 
-    fn read<'a>(&'a self, stream: &'a str, range: &'a Range) -> BoxFuture<'a, laravel::Result<Vec<Pulled>>> {
-        Box::pin(StreamTransport::read(self, stream, range))
+    fn read(&self, stream: &str, range: Range) -> BoxStream<'static, laravel::Result<Pulled>> {
+        StreamTransport::read(self, stream, range)
     }
 
     fn trim<'a>(&'a self, stream: &'a str, until: &'a Position) -> BoxFuture<'a, laravel::Result<u64>> {

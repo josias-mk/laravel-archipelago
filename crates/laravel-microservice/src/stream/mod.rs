@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::time::Duration;
 
+use laravel::stream::{BoxStream, StreamExt};
 use laravel::time::Timestamp;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -145,7 +146,6 @@ pub struct Range {
     // only what every service reading the stream acknowledged: the slice also stops before the first event one of
     // them hasn't
     pub acknowledged: bool,
-    pub count: u32,
 }
 
 // an event a process pulled and holds until it acknowledges or releases it
@@ -210,7 +210,7 @@ pub trait StreamTransport: Send + Sync + 'static {
         async { Ok(()) }
     }
 
-    // a driver that keeps a single reader per service says so, then honours `reader.single()`
+    // a driver that keeps a single reader per service says so, then honours `reader.single_active()`
     fn keeps_a_single_reader(&self) -> bool {
         false
     }
@@ -243,12 +243,14 @@ pub trait StreamTransport: Send + Sync + 'static {
         async { Ok(None) }
     }
 
-    // a slice of the stream, without taking anything: what comes after `after`, from `since` to `until`, at most
-    // `count` events, oldest first; for `stream:replay` and `stream:export`
-    fn read(&self, stream: &str, range: &Range) -> impl Future<Output = laravel::Result<Vec<Pulled>>> + Send {
+    // a slice of the stream, without taking anything: what comes after `after`, from `since` to `until`, one event
+    // at a time, oldest first; the driver asks its server for them as it sees fit; for `stream:replay` and
+    // `stream:export`
+    fn read(&self, stream: &str, range: Range) -> BoxStream<'static, laravel::Result<Pulled>> {
         let _ = (stream, range);
 
-        async { Err(laravel::Error::msg("this stream driver can't read a slice of its stream")) }
+        laravel::stream::once(async { Err(laravel::Error::msg("this stream driver can't read a slice of its stream")) })
+            .boxed()
     }
 
     // removes what every service reading the stream acknowledged, never past `until`; how many events went

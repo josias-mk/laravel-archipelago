@@ -1,19 +1,21 @@
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use laravel::config::Section;
 use laravel::console::{Console, command};
-use laravel::storage::{self, Disk};
+use laravel::storage::{self, Bytes, Disk};
+use laravel::stream::{BoxStream, TryStreamExt};
 
 use crate::Microservice;
 use crate::console::skip::position;
-use crate::stream::direct::HANDLED_FOR;
 use crate::stream::drivers::AnyStreamTransport;
 use crate::stream::handling;
-use crate::stream::{Envelope, Position, Range, send};
-
-const PAGE: u32 = 500;
+use crate::stream::{Envelope, Position, Pulled, Range, send};
+use crate::sync::lock;
 
 // what `--since`, `--until`, `--where` and `--emitter` keep
+#[derive(Clone)]
 struct Filter {
     since: Option<Position>,
     until: Option<Position>,
@@ -64,37 +66,26 @@ impl Filter {
     }
 }
 
-// the stream's slice, read page after page, oldest first, and the last position read
-async fn slice(
-    transport: &Arc<dyn AnyStreamTransport>,
-    stream: &str,
-    filter: &Filter,
-    acknowledged: bool,
-) -> laravel::Result<(Vec<Envelope>, Option<String>)> {
-    let mut range = Range {
-        after: None,
-        since: filter.since.clone(),
-        until: filter.until.clone(),
-        acknowledged,
-        count: PAGE,
-    };
-    let mut envelopes = Vec::new();
-    loop {
-        let page = transport.read(stream, &range).await?;
-        let Some(last) = page.last() else {
-            return Ok((envelopes, range.after));
-        };
-        range.after = Some(last.position.clone());
-        let full = page.len() == PAGE as usize;
-        envelopes.extend(
-            page.into_iter()
-                .filter_map(|event| event.envelope)
-                .filter(|envelope| filter.keeps(envelope)),
-        );
-        if !full {
-            return Ok((envelopes, range.after));
-        }
+// the stream's slice, as the transport hands it over: one event at a time, oldest first
+fn slice(transport: &Arc<dyn AnyStreamTransport>, stream: &str, filter: &Filter, acknowledged: bool) -> BoxStream<'static, laravel::Result<Pulled>> {
+    transport.read(
+        stream,
+        Range {
+            since: filter.since.clone(),
+            until: filter.until.clone(),
+            acknowledged,
+            ..Range::default()
+        },
+    )
+}
+
+// the events of one stream leave together, in the archive's order
+async fn send_by_stream(envelopes: &[Envelope]) -> laravel::Result<()> {
+    for group in envelopes.chunk_by(|before, after| before.stream == after.stream) {
+        send(group).await.into_result()?;
     }
+
+    Ok(())
 }
 
 // `--services`: those that never read the stream yet
@@ -143,9 +134,14 @@ pub async fn stream_replay(
     let filter = Filter::new(since.as_deref(), until.as_deref(), condition.as_deref(), None)?;
     let transport = handling::transport(&stream).await?;
     let service = microservice.name.as_str();
+    let kept_for = Duration::from(microservice.consumer_handle_once_time);
     let (mut replayed, mut failed) = (0, 0);
 
-    for envelope in slice(&transport, &stream, &filter, false).await?.0 {
+    let mut events = slice(&transport, &stream, &filter, false);
+    while let Some(event) = events.try_next().await? {
+        let Some(envelope) = event.envelope.filter(|envelope| filter.keeps(envelope)) else {
+            continue;
+        };
         for handler in handling::handlers(&envelope) {
             let options = handler.options(&envelope);
             // a handler marked handle_once skips what it already did
@@ -154,7 +150,7 @@ pub async fn stream_replay(
             }
             match handler.run(&envelope).await {
                 Ok(()) if options.handle_once => {
-                    transport.record_handled(service, &envelope, handler.name(), HANDLED_FOR).await?;
+                    transport.record_handled(service, &envelope, handler.name(), kept_for).await?;
                 }
                 Ok(()) => {}
                 Err(error) => {
@@ -251,15 +247,29 @@ pub async fn stream_export(
         }
     }
 
-    let (envelopes, last) = slice(&transport, &stream, &filter, acknowledged).await?;
-    let exported = envelopes.len();
-    let mut lines = String::new();
-    for envelope in envelopes {
-        lines.push_str(&serde_json::to_string(&envelope)?);
-        lines.push('\n');
-    }
-    disk(&microservice)?.put(&path, lines).await?;
+    // each event goes to the disk as soon as the transport hands it over
+    let exported = Arc::new(AtomicUsize::new(0));
+    let last = Arc::new(Mutex::new(None::<String>));
+    let (count, end) = (Arc::clone(&exported), Arc::clone(&last));
+    let lines = slice(&transport, &stream, &filter, acknowledged).try_filter_map(move |event| {
+        *lock(&end) = Some(event.position.clone());
+        let line = event
+            .envelope
+            .filter(|envelope| filter.keeps(envelope))
+            .map(|envelope| -> laravel::Result<Bytes> {
+                let mut line = serde_json::to_vec(&envelope)?;
+                line.push(b'\n');
+                count.fetch_add(1, Ordering::Relaxed);
+                Ok(Bytes::from(line))
+            })
+            .transpose();
+
+        async move { line }
+    });
+    disk(&microservice)?.write_stream(&path, lines).await?;
+    let exported = exported.load(Ordering::Relaxed);
     console.success(format!("{exported} events exported to {path}."));
+    let last = lock(&last).take();
     if let (true, Some(last)) = (trim, last) {
         let trimmed = transport.trim(&stream, &Position::Entry(last)).await?;
         console.success(format!("{trimmed} events trimmed from the {stream} stream."));
@@ -289,22 +299,37 @@ pub async fn stream_import(
     console: &mut Console,
 ) -> laravel::Result<()> {
     let filter = Filter::new(since.as_deref(), until.as_deref(), condition.as_deref(), emitter)?;
-    let archive = disk(&microservice)?.get(&path).await?;
-    let mut envelopes = Vec::new();
-    for line in String::from_utf8_lossy(&archive).lines().filter(|line| !line.trim().is_empty()) {
-        let envelope: Envelope = serde_json::from_str(line)?;
-        if filter.keeps_archived(&envelope)? {
-            envelopes.push(envelope);
+    // the archive is read as the disk hands it over; the lines a piece completes are sent before the next piece
+    let mut file = disk(&microservice)?.read_stream(&path).await?.stream;
+    let (mut rest, mut imported) = (Vec::new(), 0);
+    loop {
+        let piece = file.try_next().await?;
+        let mut lines = Vec::new();
+        match &piece {
+            Some(piece) => {
+                rest.extend_from_slice(piece);
+                while let Some(end) = rest.iter().position(|byte| *byte == b'\n') {
+                    lines.push(rest.drain(..=end).collect::<Vec<u8>>());
+                }
+            }
+            // the last line may have no line break
+            None => lines.push(std::mem::take(&mut rest)),
         }
-    }
 
-    // the events of one stream leave together, in the archive's order
-    for batch in envelopes.chunk_by(|before, after| before.stream == after.stream) {
-        for page in batch.chunks(PAGE as usize) {
-            send(page).await.into_result()?;
+        let mut envelopes = Vec::new();
+        for line in lines.iter().filter(|line| !line.iter().all(u8::is_ascii_whitespace)) {
+            let envelope: Envelope = serde_json::from_slice(line)?;
+            if filter.keeps_archived(&envelope)? {
+                envelopes.push(envelope);
+            }
+        }
+        send_by_stream(&envelopes).await?;
+        imported += envelopes.len();
+        if piece.is_none() {
+            break;
         }
     }
-    console.success(format!("{} events imported from {path}.", envelopes.len()));
+    console.success(format!("{imported} events imported from {path}."));
 
     Ok(())
 }

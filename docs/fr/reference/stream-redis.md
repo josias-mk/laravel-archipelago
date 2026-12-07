@@ -14,6 +14,7 @@ laravel-microservice-stream-transport-redis = "0.1"
 |---|---|---|
 | `EVENT_STREAM_TRANSPORT_REDIS_CONNECTION` | `shared` | connexion Redis |
 | `EVENT_STREAM_TRANSPORT_REDIS_PREFIX` | `stream` | début de toutes les clés du pilote |
+| `EVENT_STREAM_TRANSPORT_REDIS_READ_SIZE` | 500 | entrées demandées par chaque `XRANGE` de `read` (`stream:replay`, `stream:export`) et de `stream:skip` |
 
 ## Clés
 
@@ -30,7 +31,7 @@ ce qu'il garde.
 | `stream:{stream}:{service}:consumptions:{event_id}:{handler}` | marque, 7 jours | traitement réussi |
 
 `{stream}` est le nom du flux, `{service}` celui du service. Dans le flux, chaque service lit avec son propre groupe de
-lecture, nommé comme lui ; il lit ses relances avec le même groupe. `polling` tient, quand ses relais
+lecture, nommé comme lui ; il lit ses relances avec le même groupe. `outbox` tient, quand ses relais
 sont dans Redis, la clé `stream:{stream}:{service}:relay`. Toutes ces clés, celle du relais comprise,
 commencent par la valeur de `EVENT_STREAM_TRANSPORT_REDIS_PREFIX` : `stream` par défaut. Tous les
 services qui partagent un flux doivent avoir la même valeur.
@@ -42,9 +43,10 @@ Redis s'en sert ainsi :
 
 | Variable | Défaut | Chez Redis |
 |---|---|---|
-| `EVENT_STREAM_CONSUMER_WAIT_TIME` | 5 s | `BLOCK` de `XREADGROUP`, sur une connexion à part |
-| `EVENT_STREAM_CONSUMER_BATCH_COUNT` | 50 | `COUNT` de chaque lecture |
-| `EVENT_STREAM_CONSUMER_TAKEOVER_TIME` | 60 s | plusieurs lecteurs : délai de `XAUTOCLAIM` ; lecteur unique : durée de la clé du lecteur |
+| `EVENT_STREAM_CONSUMER_WAIT_TIME` | 5 s | `BLOCK` de `XREADGROUP`, sur une connexion à part ; sans réponse après le double, la connexion est tenue pour perdue |
+| `EVENT_STREAM_CONSUMER_PULL_SIZE` | 50 | `COUNT` de chaque `XREADGROUP` et `XAUTOCLAIM`, et des `XPENDING` de la prise de main du lecteur unique |
+| `EVENT_STREAM_CONSUMER_TAKEOVER_TIME` | 60 s | plusieurs lecteurs : délai de `XAUTOCLAIM`, et silence au-delà duquel un processus sans événement en cours quitte le groupe ; lecteur unique : durée de la clé du lecteur |
+| `EVENT_STREAM_CONSUMER_HANDLE_ONCE_TIME` | 7 jours | durée de la clé `consumptions:{event_id}:{handler}` d'un traitement `handle_once` |
 
 Chaque processus `stream:consume` lit sous le nom `{service}:{uuid}`, tiré à son démarrage. Redis note
 sous ce nom chaque événement qu'il lui donne, jusqu'à sa confirmation.
@@ -77,7 +79,7 @@ répartit les événements. L'ordre n'est pas garanti entre eux. Un processus si
 pas, même pendant un long traitement ou une attente entre deux essais. S'il meurt, ce qu'il tenait est
 repris par un autre après `EVENT_STREAM_CONSUMER_TAKEOVER_TIME`.
 
-**Lecteur unique** (`EVENT_STREAM_CONSUMER_SINGLE=true`) : un seul processus du service lit à la fois.
+**Lecteur unique** (`EVENT_STREAM_CONSUMER_SINGLE_ACTIVE=true`) : un seul processus du service lit à la fois.
 Il tient la clé `stream:{stream}:{service}:reader` et la prolonge toutes les
 `EVENT_STREAM_CONSUMER_TAKEOVER_TIME / 3` tant qu'il vit ; les autres
 attendent. En prenant la main, un processus reprend tout ce que le service avait en cours, puis le
