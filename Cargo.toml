@@ -9,8 +9,8 @@ rust-version = "1.99"
 license = "MIT"
 
 [workspace.dependencies]
-laravel-microservice = { path = "crates/laravel-microservice", version = "=0.1.0" }
-laravel-microservice-macros = { path = "macros/laravel-microservice-macros", version = "=0.1.0" }
+laravel-archipelago = { path = "crates/laravel-archipelago", version = "=0.1.0" }
+laravel-archipelago-macros = { path = "macros/laravel-archipelago-macros", version = "=0.1.0" }
 
 laravel-rust = { version = "0.1.5", default-features = false }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
@@ -26,3 +26,6 @@ syn = { version = "2", features = ["full"] }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }
 uuid = { version = "1", features = ["v4", "v7"] }
+
+[profile.dev]
+debug = "line-tables-only"
