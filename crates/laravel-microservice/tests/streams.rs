@@ -806,3 +806,111 @@ async fn a_retried_handler_runs_its_interceptors_at_each_try(_app: Application) 
 
     Ok(())
 }
+
+#[laravel::test(app = analytics)]
+async fn replay_hands_the_events_again_without_moving_the_service(app: Application) -> laravel::Result<()> {
+    let signups = laravel::resolve::<Signups>().await?;
+    UserRegistered { user_id: 42 }.emit().await?;
+    UserErased { user_id: 9 }.emit().await?;
+    UserRegistered { user_id: 7 }.emit().await?;
+    consume(&app).await;
+    assert_eq!(signups.all(), [42, 7]);
+
+    app.command("stream:replay --where=name=iam.user.registered")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("2 events replayed");
+    assert_eq!(signups.all(), [42, 7, 42, 7]);
+    assert_eq!(*laravel::resolve::<Erasures>().await?.erased.lock().expect("erasures"), [9], "not replayed");
+
+    // the service's position didn't move: nothing new to consume
+    consume(&app).await;
+    assert_eq!(signups.all(), [42, 7, 42, 7]);
+
+    Ok(())
+}
+
+#[laravel::test(app = analytics)]
+async fn replay_skips_what_a_handle_once_handler_already_did(app: Application) -> laravel::Result<()> {
+    UserInvited { user_id: 42 }.emit().await?;
+    consume(&app).await;
+
+    app.command("stream:replay").await.assert_successful();
+
+    assert_eq!(*laravel::resolve::<Mails>().await?.0.lock().expect("mails"), [42]);
+
+    Ok(())
+}
+
+#[laravel::test(app = analytics)]
+async fn trim_removes_only_what_was_acknowledged(app: Application) -> laravel::Result<()> {
+    let signups = laravel::resolve::<Signups>().await?;
+    UserRegistered { user_id: 42 }.emit().await?;
+    consume(&app).await;
+    signups.down_for(7, u32::MAX);
+    UserRegistered { user_id: 7 }.emit().await?;
+    consume(&app).await;
+
+    app.command("stream:trim")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("1 events trimmed");
+    app.command("stream:replay")
+        .await
+        .assert_error_output_contains("1 events replayed");
+
+    Ok(())
+}
+
+fn analytics_archiving() -> Application {
+    service("analytics")
+        .with_env("EVENT_STREAM_ARCHIVE_DISK", "local")
+        .create()
+}
+
+#[laravel::test(app = analytics_archiving)]
+async fn an_export_imported_again_is_received_again(app: Application) -> laravel::Result<()> {
+    let disk = laravel::storage::fake("local")?;
+    let signups = laravel::resolve::<Signups>().await?;
+    UserRegistered { user_id: 42 }.emit().await?;
+    consume(&app).await;
+
+    app.command("stream:export events.jsonl")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("1 events exported");
+    let archive = String::from_utf8(disk.get("events.jsonl").await?.to_vec())?;
+    let line: Envelope = serde_json::from_str(archive.trim())?;
+    assert_eq!(line.payload, json!({ "user_id": 42 }));
+
+    app.command("stream:trim").await.assert_successful();
+    app.command("stream:import events.jsonl")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("1 events imported");
+    consume(&app).await;
+
+    assert_eq!(signups.all(), [42, 42]);
+
+    Ok(())
+}
+
+#[laravel::test(app = analytics_archiving)]
+async fn an_acknowledged_export_stops_at_what_was_acknowledged(app: Application) -> laravel::Result<()> {
+    let disk = laravel::storage::fake("local")?;
+    let signups = laravel::resolve::<Signups>().await?;
+    UserRegistered { user_id: 42 }.emit().await?;
+    consume(&app).await;
+    signups.down_for(7, u32::MAX);
+    UserRegistered { user_id: 7 }.emit().await?;
+    consume(&app).await;
+
+    app.command("stream:export events.jsonl --acknowledged")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("1 events exported");
+    let archive = String::from_utf8(disk.get("events.jsonl").await?.to_vec())?;
+    assert!(archive.contains("\"user_id\":42") && !archive.contains("\"user_id\":7"), "{archive}");
+
+    Ok(())
+}

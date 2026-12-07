@@ -33,7 +33,7 @@ une liste de durées par `_TIMES`, un nombre par `_COUNT`.
 | `EVENT_STREAM_PUBLISHER_POLLING_RELAY_DRIVER` | `database` | `polling` : où les `stream:publish` d'un service notent lequel envoie chaque flux : `database` (la table `event_stream_publication_relays`) ou `redis` |
 | `EVENT_STREAM_PUBLISHER_POLLING_RELAY_REDIS_CONNECTION` | `shared` | avec `redis` : la connexion, commune aux instances du service ; une clé par flux et par service, `stream:{stream}:{service}:relay`, dont le début suit `EVENT_STREAM_TRANSPORT_REDIS_PREFIX` |
 | `EVENT_STREAM_PUBLISHER_POLLING_TIMEOUT` | 30 s | `polling` : attente maximale de la réponse du serveur pour un lot ; au-delà, le lot compte comme raté. Un flux reste tenu au plus le double |
-| `EVENT_STREAM_ARCHIVE_DRIVER` | `file` | stockage des exports |
+| `EVENT_STREAM_ARCHIVE_DISK` | vide | disque de Laravel Rust des exports ; vide, celui de `FILESYSTEM_DISK` |
 
 - **`RPC_TIMEOUT`**, **`RPC_BREAKER_FAILURE_COUNT`** et **`RPC_BREAKER_OPEN_TIME`** valent pour tout
   pilote d'appels : [quand un appel échoue](/fr/talk/calls#quand-ca-echoue) décrit la mise à l'écart.

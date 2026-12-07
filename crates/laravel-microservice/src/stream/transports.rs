@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::stream::{Envelope, Failure, Hold, Published, Pulled, Reader, StreamStatus, StreamTransport};
+use crate::stream::{
+    Envelope, Failure, Hold, Position, Published, Pulled, Range, Reader, StreamStatus, StreamTransport,
+};
 use crate::sync::lock;
 
 const PAUSE: Duration = Duration::from_millis(10);
@@ -17,7 +19,8 @@ pub(crate) struct Memory {
 #[derive(Default)]
 struct State {
     next: u64,
-    streams: HashMap<String, VecDeque<(u64, Envelope)>>,
+    // every event published, until `trim` removes those acknowledged
+    streams: HashMap<String, VecDeque<Kept>>,
     // by service and stream
     retries: HashMap<(String, String), VecDeque<(u64, Failure)>>,
     // by service, stream, event and handler: the time of the last failure, then the failure
@@ -31,6 +34,34 @@ impl State {
 
         self.next
     }
+
+    fn waiting<'a>(&'a self, stream: &str) -> impl Iterator<Item = &'a Kept> + 'a {
+        self.streams.get(stream).into_iter().flatten().filter(|kept| !kept.acknowledged)
+    }
+}
+
+struct Kept {
+    position: u64,
+    envelope: Envelope,
+    acknowledged: bool,
+}
+
+// a date compares with the event's emission, an entry with its position
+fn within(kept: &Kept, range: &Range) -> bool {
+    let after = range
+        .after
+        .as_deref()
+        .is_none_or(|after| after.parse::<u64>().is_ok_and(|after| kept.position > after));
+    let since = range.since.as_ref().is_none_or(|since| match since {
+        Position::At(at) => kept.envelope.emitted_at >= *at,
+        Position::Entry(entry) => entry.parse::<u64>().is_ok_and(|entry| kept.position >= entry),
+    });
+    let until = range.until.as_ref().is_none_or(|until| match until {
+        Position::At(at) => kept.envelope.emitted_at <= *at,
+        Position::Entry(entry) => entry.parse::<u64>().is_ok_and(|entry| kept.position <= entry),
+    });
+
+    after && since && until
 }
 
 fn failure_key(service: &str, failure: &Failure) -> (String, String, String) {
@@ -52,11 +83,11 @@ impl StreamTransport for Memory {
         let mut state = lock(&self.state);
         for envelope in envelopes {
             let position = state.position();
-            state
-                .streams
-                .entry(envelope.stream.clone())
-                .or_default()
-                .push_back((position, envelope.clone()));
+            state.streams.entry(envelope.stream.clone()).or_default().push_back(Kept {
+                position,
+                envelope: envelope.clone(),
+                acknowledged: false,
+            });
         }
 
         Published {
@@ -80,17 +111,12 @@ impl StreamTransport for Memory {
                     envelope: Some(failure.envelope.clone()),
                     retry: Some(failure.clone()),
                 });
-            let events = state
-                .streams
-                .get(reader.stream())
-                .into_iter()
-                .flatten()
-                .map(|(position, envelope)| Pulled {
-                    stream: reader.stream().to_owned(),
-                    position: position.to_string(),
-                    envelope: Some(envelope.clone()),
-                    retry: None,
-                });
+            let events = state.waiting(reader.stream()).map(|kept| Pulled {
+                stream: reader.stream().to_owned(),
+                position: kept.position.to_string(),
+                envelope: Some(kept.envelope.clone()),
+                retry: None,
+            });
 
             events.chain(retries).take(batch).collect()
         };
@@ -115,7 +141,9 @@ impl StreamTransport for Memory {
                 retries.retain(|(kept, _)| kept.to_string() != position);
             }
         } else if let Some(events) = state.streams.get_mut(&pulled.stream) {
-            events.retain(|(kept, _)| kept.to_string() != pulled.position);
+            for kept in events.iter_mut().filter(|kept| kept.position.to_string() == pulled.position) {
+                kept.acknowledged = true;
+            }
         }
 
         Ok(Hold::Held)
@@ -131,21 +159,74 @@ impl StreamTransport for Memory {
     }
 
     async fn skip_oldest(&self, _service: &str, stream: &str) -> laravel::Result<Option<Envelope>> {
-        Ok(lock(&self.state)
+        let mut state = lock(&self.state);
+        let oldest = state
             .streams
             .get_mut(stream)
-            .and_then(VecDeque::pop_front)
-            .map(|(_, envelope)| envelope))
+            .and_then(|events| events.iter_mut().find(|kept| !kept.acknowledged));
+
+        Ok(oldest.map(|kept| {
+            kept.acknowledged = true;
+            kept.envelope.clone()
+        }))
     }
 
     async fn status(&self, _service: &str, stream: &str) -> laravel::Result<Option<StreamStatus>> {
-        let lag = lock(&self.state).streams.get(stream).map_or(0, VecDeque::len);
+        let lag = lock(&self.state).waiting(stream).count();
 
         Ok(Some(StreamStatus {
             lag: Some(lag as u64),
             pending: 0,
             oldest_tries: None,
         }))
+    }
+
+    async fn read(&self, stream: &str, range: &Range) -> laravel::Result<Vec<Pulled>> {
+        let state = lock(&self.state);
+        let count = if range.count == 0 { usize::MAX } else { range.count as usize };
+
+        Ok(state
+            .streams
+            .get(stream)
+            .into_iter()
+            .flatten()
+            .filter(|kept| within(kept, range))
+            .take(count)
+            .map(|kept| Pulled {
+                stream: stream.to_owned(),
+                position: kept.position.to_string(),
+                envelope: Some(kept.envelope.clone()),
+                retry: None,
+            })
+            .collect())
+    }
+
+    // one application reads the stream: what it acknowledged, up to its first event still waiting
+    async fn confirmed_until(&self, stream: &str) -> laravel::Result<Option<String>> {
+        let state = lock(&self.state);
+
+        Ok(state
+            .streams
+            .get(stream)
+            .into_iter()
+            .flatten()
+            .take_while(|kept| kept.acknowledged)
+            .last()
+            .map(|kept| kept.position.to_string()))
+    }
+
+    async fn trim(&self, stream: &str) -> laravel::Result<u64> {
+        let mut state = lock(&self.state);
+        let Some(events) = state.streams.get_mut(stream) else {
+            return Ok(0);
+        };
+        let mut trimmed = 0;
+        while events.front().is_some_and(|kept| kept.acknowledged) {
+            events.pop_front();
+            trimmed += 1;
+        }
+
+        Ok(trimmed)
     }
 
     async fn record_failure(&self, service: &str, failure: &Failure) -> laravel::Result<()> {

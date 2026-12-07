@@ -53,7 +53,7 @@ fn an_unset_variable_takes_the_documented_default() {
     assert_eq!(microservice.consumer_backoff_times, Backoff::default());
     assert_eq!(microservice.consumer_driver, "direct");
     assert_eq!(microservice.publisher_driver, "polling");
-    assert_eq!(microservice.archive_driver, "file");
+    assert_eq!(microservice.archive_disk, "");
 }
 
 #[test]

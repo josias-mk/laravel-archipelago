@@ -174,10 +174,13 @@ redis-cli -n 5 XGROUP DESTROY stream:{stream} analytics
 ## Archiver
 
 ```shell
-./iam stream:export storage/events.jsonl --since=2026-11-01 --acknowledged
-./iam stream:import storage/events.jsonl
+./iam stream:export archives/events.jsonl --since=2026-11-01 --acknowledged
+./iam stream:import archives/events.jsonl
 ```
 
-L'export copie le contenu du flux, et `--acknowledged` s'arrête à ce que tous les services ont
-confirmé. L'import sert à remettre une archive dans un flux : tous les services la reçoivent de
-nouveau. Pour qu'un seul service relise, prenez `stream:replay`.
+L'export copie le contenu du flux, une enveloppe par ligne, sur le disque de Laravel Rust que nomme
+`EVENT_STREAM_ARCHIVE_DISK` (le disque par défaut quand il est vide) ; `--acknowledged` s'arrête à ce
+que tous les services ont confirmé. L'import remet une archive dans ses flux, avec les mêmes
+identifiants : tous les services la reçoivent de nouveau. Une archive ne garde pas les positions du
+flux : à l'import, `--since` et `--until` prennent des dates. Pour qu'un seul service relise, prenez
+`stream:replay`.

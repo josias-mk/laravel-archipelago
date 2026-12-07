@@ -13,7 +13,7 @@ use laravel::redis::{self, Connection};
 use laravel::time::Timestamp;
 use laravel_microservice::__private::redis_milliseconds as millis;
 use laravel_microservice::stream::{
-    Envelope, Failure, Hold, Liveness, Position, Published, Pulled, Reader, StreamStatus, StreamTransport,
+    Envelope, Failure, Hold, Liveness, Position, Published, Pulled, Range, Reader, StreamStatus, StreamTransport,
 };
 use tokio::task::JoinHandle;
 
@@ -745,6 +745,92 @@ impl StreamTransport for RedisStreamTransport {
         }))
     }
 
+    async fn read(&self, stream: &str, range: &Range) -> laravel::Result<Vec<Pulled>> {
+        let start = match (&range.after, &range.since) {
+            (Some(after), _) => format!("({after}"),
+            (None, Some(since)) => bound(since, false)?,
+            (None, None) => "-".to_owned(),
+        };
+        let end = range
+            .until
+            .as_ref()
+            .map(|until| bound(until, true))
+            .transpose()?
+            .unwrap_or_else(|| "+".to_owned());
+        let mut command = self
+            .redis()?
+            .command::<StreamRangeReply>("XRANGE")
+            .arg(self.config.key(stream))
+            .arg(&start)
+            .arg(&end);
+        if range.count > 0 {
+            command = command.arg("COUNT").arg(range.count);
+        }
+
+        command
+            .await?
+            .ids
+            .into_iter()
+            .map(|entry| {
+                Ok(Pulled {
+                    stream: stream.to_owned(),
+                    envelope: entry
+                        .get::<String>("envelope")
+                        .map(|json| serde_json::from_str(&json))
+                        .transpose()?,
+                    position: entry.id,
+                    retry: None,
+                })
+            })
+            .collect()
+    }
+
+    // the least of every group: what it read, or just before the oldest event it still holds
+    async fn confirmed_until(&self, stream: &str) -> laravel::Result<Option<String>> {
+        let redis = self.redis()?;
+        let key = self.config.key(stream);
+        let groups: laravel::Result<StreamInfoGroupsReply> = redis.command("XINFO").arg("GROUPS").arg(&key).await;
+        let Ok(groups) = groups else {
+            return Ok(None);
+        };
+        let mut confirmed: Option<(u64, u64)> = None;
+        for group in groups.groups {
+            let oldest = self.pending(&redis, &key, &group.name, "-", "+", None).await?.into_iter().next();
+            let until = match oldest {
+                Some(oldest) => before(entry(&oldest.id)),
+                None => Some(entry(&group.last_delivered_id)),
+            };
+            let Some(until) = until else {
+                return Ok(None);
+            };
+            confirmed = Some(confirmed.map_or(until, |confirmed| confirmed.min(until)));
+        }
+
+        Ok(confirmed
+            .filter(|until| *until != (0, 0))
+            .map(|(ms, seq)| format!("{ms}-{seq}")))
+    }
+
+    async fn trim(&self, stream: &str) -> laravel::Result<u64> {
+        let Some(confirmed) = self.confirmed_until(stream).await? else {
+            return Ok(0);
+        };
+        // MINID keeps the entries from this one on: the one right after what every group confirmed
+        let (ms, seq) = match entry(&confirmed) {
+            (ms, u64::MAX) => (ms + 1, 0),
+            (ms, seq) => (ms, seq + 1),
+        };
+        let trimmed: u64 = self
+            .redis()?
+            .command("XTRIM")
+            .arg(self.config.key(stream))
+            .arg("MINID")
+            .arg(format!("{ms}-{seq}"))
+            .await?;
+
+        Ok(trimmed)
+    }
+
     async fn record_failure(&self, service: &str, failure: &Failure) -> laravel::Result<()> {
         let index = self.failures_key(service, &failure.envelope.stream);
         let member = Self::failure_member(failure);
@@ -906,6 +992,27 @@ fn is_entry(id: &str) -> bool {
     id.split_once('-').is_some_and(|(ms, seq)| {
         !ms.is_empty() && !seq.is_empty() && ms.bytes().all(|b| b.is_ascii_digit()) && seq.bytes().all(|b| b.is_ascii_digit())
     })
+}
+
+// a date becomes the first or last entry of its millisecond
+fn bound(position: &Position, last: bool) -> laravel::Result<String> {
+    match position {
+        Position::Entry(id) if is_entry(id) => Ok(id.clone()),
+        Position::Entry(other) => Err(laravel::Error::msg(format!(
+            "`{other}` is neither a date nor an entry of the stream, such as 1733130000000-0"
+        ))),
+        Position::At(at) if last => Ok(format!("{}-{}", at.as_millisecond(), u64::MAX)),
+        Position::At(at) => Ok(format!("{}-0", at.as_millisecond())),
+    }
+}
+
+// the entry just before another; `None` before the first one there can be
+fn before((ms, seq): (u64, u64)) -> Option<(u64, u64)> {
+    match (ms, seq) {
+        (0, 0) => None,
+        (ms, 0) => Some((ms - 1, u64::MAX)),
+        (ms, seq) => Some((ms, seq - 1)),
+    }
 }
 
 fn entry(id: &str) -> (u64, u64) {

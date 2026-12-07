@@ -135,6 +135,16 @@ impl Published {
     }
 }
 
+// a slice of a stream for `read`; positions such as Redis' entry IDs, dates for `since` and `until`
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Range {
+    // exclusive: the slice starts right after this position
+    pub after: Option<String>,
+    pub since: Option<Position>,
+    pub until: Option<Position>,
+    pub count: u32,
+}
+
 // an event a process pulled and holds until it acknowledges or releases it
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pulled {
@@ -228,6 +238,28 @@ pub trait StreamTransport: Send + Sync + 'static {
         let _ = (service, stream);
 
         async { Ok(None) }
+    }
+
+    // a slice of the stream, without taking anything: what comes after `after`, from `since` to `until`, at most
+    // `count` events, oldest first; for `stream:replay` and `stream:export`
+    fn read(&self, stream: &str, range: &Range) -> impl Future<Output = laravel::Result<Vec<Pulled>>> + Send {
+        let _ = (stream, range);
+
+        async { Err(laravel::Error::msg("this stream driver can't read a slice of its stream")) }
+    }
+
+    // the position up to which every service reading the stream acknowledged; `None` when nothing is
+    fn confirmed_until(&self, stream: &str) -> impl Future<Output = laravel::Result<Option<String>>> + Send {
+        let _ = stream;
+
+        async { Err(laravel::Error::msg("this stream driver can't tell what every reader acknowledged")) }
+    }
+
+    // removes what every service acknowledged, up to `confirmed_until`; how many events went
+    fn trim(&self, stream: &str) -> impl Future<Output = laravel::Result<u64>> + Send {
+        let _ = stream;
+
+        async { Err(laravel::Error::msg("this stream driver can't trim its stream")) }
     }
 
     // `defer`'s failures, kept per service and stream; a second failure of the same handler on the same event

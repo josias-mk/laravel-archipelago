@@ -11,7 +11,8 @@ use crate::stream::direct::Direct;
 use crate::stream::publishers::{AnyPublisher, Direct as DirectPublisher};
 use crate::stream::transports::{Discard, Memory};
 use crate::stream::{
-    Consumer, Envelope, Failure, Hold, Position, Published, Publisher, Pulled, Reader, StreamStatus, StreamTransport,
+    Consumer, Envelope, Failure, Hold, Position, Published, Publisher, Pulled, Range, Reader, StreamStatus,
+    StreamTransport,
 };
 
 // StreamTransport in a form a catalogue can hold
@@ -42,6 +43,12 @@ pub trait AnyStreamTransport: Send + Sync {
     ) -> BoxFuture<'a, laravel::Result<u64>>;
 
     fn status<'a>(&'a self, service: &'a str, stream: &'a str) -> BoxFuture<'a, laravel::Result<Option<StreamStatus>>>;
+
+    fn read<'a>(&'a self, stream: &'a str, range: &'a Range) -> BoxFuture<'a, laravel::Result<Vec<Pulled>>>;
+
+    fn confirmed_until<'a>(&'a self, stream: &'a str) -> BoxFuture<'a, laravel::Result<Option<String>>>;
+
+    fn trim<'a>(&'a self, stream: &'a str) -> BoxFuture<'a, laravel::Result<u64>>;
 
     fn record_failure<'a>(&'a self, service: &'a str, failure: &'a Failure) -> BoxFuture<'a, laravel::Result<()>>;
 
@@ -115,6 +122,18 @@ impl<T: StreamTransport> AnyStreamTransport for T {
 
     fn status<'a>(&'a self, service: &'a str, stream: &'a str) -> BoxFuture<'a, laravel::Result<Option<StreamStatus>>> {
         Box::pin(StreamTransport::status(self, service, stream))
+    }
+
+    fn read<'a>(&'a self, stream: &'a str, range: &'a Range) -> BoxFuture<'a, laravel::Result<Vec<Pulled>>> {
+        Box::pin(StreamTransport::read(self, stream, range))
+    }
+
+    fn confirmed_until<'a>(&'a self, stream: &'a str) -> BoxFuture<'a, laravel::Result<Option<String>>> {
+        Box::pin(StreamTransport::confirmed_until(self, stream))
+    }
+
+    fn trim<'a>(&'a self, stream: &'a str) -> BoxFuture<'a, laravel::Result<u64>> {
+        Box::pin(StreamTransport::trim(self, stream))
     }
 
     fn record_failure<'a>(&'a self, service: &'a str, failure: &'a Failure) -> BoxFuture<'a, laravel::Result<()>> {

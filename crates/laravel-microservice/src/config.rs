@@ -46,8 +46,9 @@ pub struct Microservice {
     // doesn't start, rather than lose its events
     #[env("EVENT_STREAM_PUBLISHER_DRIVER", default = "polling")]
     pub publisher_driver: String,
-    #[env("EVENT_STREAM_ARCHIVE_DRIVER", default = "file")]
-    pub archive_driver: String,
+    // the Laravel Rust disk of `stream:export` and `stream:import`; empty for FILESYSTEM_DISK's
+    #[env("EVENT_STREAM_ARCHIVE_DISK")]
+    pub archive_disk: String,
     handler_crates: BTreeSet<String>,
     streams: BTreeMap<String, Stream>,
     kept: Vec<Kept>,

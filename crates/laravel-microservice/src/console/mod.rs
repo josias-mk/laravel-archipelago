@@ -1,5 +1,6 @@
+mod archive;
 mod consume;
 mod failures;
 mod monitor;
 mod shadows;
-mod skip;
+pub(crate) mod skip;

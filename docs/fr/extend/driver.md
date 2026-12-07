@@ -148,6 +148,9 @@ async fn record_failure(&self, service: &str, failure: &Failure) -> laravel::Res
 async fn failures(&self, service: &str, stream: &str) -> laravel::Result<Vec<Failure>>;
 async fn forget_failure(&self, service: &str, failure: &Failure) -> laravel::Result<bool>;
 async fn retry_failure(&self, service: &str, failure: &Failure) -> laravel::Result<bool>;
+async fn read(&self, stream: &str, range: &Range) -> laravel::Result<Vec<Pulled>>;
+async fn confirmed_until(&self, stream: &str) -> laravel::Result<Option<String>>;
+async fn trim(&self, stream: &str) -> laravel::Result<u64>;
 async fn was_handled(&self, service: &str, envelope: &Envelope, handler: &str) -> laravel::Result<bool>;
 async fn record_handled(&self, service: &str, envelope: &Envelope, handler: &str, ttl: Duration) -> laravel::Result<()>;
 ```
@@ -160,6 +163,9 @@ async fn record_handled(&self, service: &str, envelope: &Envelope, handler: &str
 | `status` | `stream:monitor` | le retard du service s'affiche comme inconnu |
 | `record_failure`, `failures`, `forget_failure`, `retry_failure` | `defer` avec `direct`, et les commandes des échecs | un échec `defer` n'est pas gardé : l'événement revient, comme avec `block` |
 | `was_handled`, `record_handled` | `handle_once` avec `direct` | le handler échoue à chaque livraison |
+| `read` | `stream:replay`, `stream:export` | la commande échoue |
+| `confirmed_until` | `stream:export --acknowledged` | la commande échoue |
+| `trim` | `stream:trim` | la commande échoue |
 
 `record_failure` garde l'échec tel quel, ou, si le même handler a déjà échoué sur le même événement,
 ajoute un à l'échec gardé. `retry_failure` retire l'échec et fait revenir son événement au prochain
@@ -211,16 +217,9 @@ trace de la demande, que le service appelé reprend.
 
 ## Les archives
 
-```rust
-pub trait ArchiveStore: Send + Sync + 'static {
-    async fn write(&self, target: &str, envelopes: &[Envelope]) -> laravel::Result<()>;
-
-    async fn read(&self, source: &str) -> laravel::Result<Vec<Envelope>>;
-}
-```
-
-Le stockage `file`, une enveloppe par ligne, est fourni. Un autre s'enregistre par
-`app.archives().extend(nom, fabrique)`, et `EVENT_STREAM_ARCHIVE_DRIVER=nom` le choisit.
+Le paquet n'a pas de pilote d'archive : `stream:export` et `stream:import` écrivent et lisent sur un
+disque de Laravel Rust, celui que nomme `EVENT_STREAM_ARCHIVE_DISK` (le disque par défaut quand il est
+vide). Un autre stockage, comme S3, est un disque de Laravel Rust de plus (`filesystem.md`).
 
 ## Un exemple complet : NATS
 
