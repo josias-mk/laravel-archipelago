@@ -8,21 +8,74 @@ suivantes en montrent les fichiers.
 
 ## Ce qui circule
 
+Quatre parcours, chacun lu de haut en bas. Une colonne est une application, et le `flux` est le
+Redis où passent les événements.
+
+### Se connecter
+
+Ada envoie son adresse et son mot de passe à la passerelle, qui les passe à `iam`. `iam` rend un
+jeton. La passerelle retire le nom du service de l'adresse : `/iam/api/v1/login` devient
+`/api/v1/login` chez `iam`. L'inscription (`POST /iam/api/v1/register`) suit le même chemin, sans
+jeton.
+
 ```
-client ── POST /iam/api/v1/register ──► passerelle ──────────────────────► iam
-client ── POST /iam/api/v1/login ─────► passerelle ──────────────────────► iam : rend un jeton
+          client                  passerelle                    iam
+             │                         │                         │
+             │───────── login ────────►│                         │
+             │                         │───────── login ────────►│
+             │                         │◄──────── jeton ─────────│
+             │◄──────── jeton ─────────│                         │
+             │                         │                         │
+```
 
-client ── Bearer <jeton> ──► passerelle ── appel FindUserByToken ──► iam
-                                 │
-                                 └── X-Identity signé ──► notifications, analytics
+### Appeler `analytics` avec le jeton
 
-analytics ── appel Grants (les permissions d'un utilisateur) ──► iam
+La passerelle demande à `iam` à qui est le jeton, puis transmet la demande à `analytics` avec un
+en-tête `X-Identity` qu'elle signe. `analytics` demande à `iam` les permissions d'Ada avant de
+répondre.
 
-iam ── UserRegistered ──► flux ─┬─► notifications : mail de bienvenue ── MailSent ──► flux ──► analytics : une ligne par mail
-                                └─► analytics : une ligne par inscription
-analytics : chaque heure, calcule ses statistiques depuis ses lignes
-iam ── utilisateur modifié ──► flux ─┬─► notifications : met à jour sa copie
-                                     └─► analytics : met à jour sa copie
+```
+       client            passerelle              iam              analytics
+          │                   │                   │                   │
+          │─── GET + jeton ──►│                   │                   │
+          │                   │─ FindUserByToken ►│                   │
+          │                   │◄────── 42 ────────│                   │
+          │                   │────────── GET + X-Identity ──────────►│
+          │                   │                   │◄── Grants(42) ────│
+          │                   │                   │─── permissions ──►│
+          │                   │◄──────────── 200 ou 403 ──────────────│
+          │◄── 200 ou 403 ────│                   │                   │
+          │                   │                   │                   │
+```
+
+### Une inscription
+
+`iam` écrit l'utilisateur et annonce `UserRegistered` dans la même transaction. `notifications`
+envoie le mail de bienvenue et annonce `MailSent`. `analytics` garde une ligne pour l'inscription
+et une pour le mail, puis calcule ses statistiques chaque heure depuis ses lignes.
+
+```
+         iam                flux            notifications         analytics
+          │                   │                   │                   │
+          │─ UserRegistered ─►│                   │                   │
+          │                   │─ UserRegistered ─►│                   │
+          │                   │◄─── MailSent ─────│                   │
+          │                   │─────────── UserRegistered ───────────►│
+          │                   │────────────── MailSent ──────────────►│
+          │                   │                   │                   │
+```
+
+### Un utilisateur modifié
+
+`iam` annonce le changement, et chaque service qui garde une copie des utilisateurs la met à jour.
+
+```
+         iam                flux            notifications         analytics
+          │                   │                   │                   │
+          │───── modifié ────►│                   │                   │
+          │                   │── copie à jour ──►│                   │
+          │                   │──────────── copie à jour ────────────►│
+          │                   │                   │                   │
 ```
 
 ## Qui fait quoi

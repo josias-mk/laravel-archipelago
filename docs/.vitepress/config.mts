@@ -1,7 +1,7 @@
 import { defineConfig } from 'vitepress'
 
 export default defineConfig({
-  title: 'Laravel Archipelago · proposition',
+  title: 'Laravel Archipelago',
   description: 'Des applications Laravel Rust en microservices : appels signés, événements fiables, copies en lecture seule.',
   lang: 'fr-FR',
   cleanUrls: true,
