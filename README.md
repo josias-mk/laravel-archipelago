@@ -54,15 +54,16 @@ HTTP carries the calls and Redis Streams carries the events, each in its own cra
 
 ## Install
 
-The crates are not on crates.io yet. Add them from this repository:
-
 ```toml
 [dependencies]
-laravel-archipelago = { git = "https://github.com/josias-mk/laravel-archipelago" }
-laravel-archipelago-rpc-http = { git = "https://github.com/josias-mk/laravel-archipelago" }
-laravel-archipelago-stream-transport-redis = { git = "https://github.com/josias-mk/laravel-archipelago" }
-laravel-archipelago-stream-publisher-outbox = { git = "https://github.com/josias-mk/laravel-archipelago" }
+laravel-archipelago = "0.1"
+laravel-archipelago-rpc-http = "0.1"
+laravel-archipelago-stream-transport-redis = "0.1"
+laravel-archipelago-stream-publisher-outbox = "0.1"
 ```
+
+Your application must enable a database driver of Laravel Rust (`database-postgres`, `database-mysql` or
+`database-sqlite`): these crates do not choose one for you.
 
 ## Documentation
 
