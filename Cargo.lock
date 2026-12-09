@@ -1703,7 +1703,7 @@ dependencies = [
 
 [[package]]
 name = "laravel-archipelago"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "futures-util",
  "inventory",
@@ -1719,7 +1719,7 @@ dependencies = [
 
 [[package]]
 name = "laravel-archipelago-macros"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1728,7 +1728,7 @@ dependencies = [
 
 [[package]]
 name = "laravel-archipelago-rpc-http"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "hex",
  "hmac 0.12.1",
@@ -1743,7 +1743,7 @@ dependencies = [
 
 [[package]]
 name = "laravel-archipelago-stream-consumer-inbox"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "futures-util",
  "laravel-archipelago",
@@ -1756,7 +1756,7 @@ dependencies = [
 
 [[package]]
 name = "laravel-archipelago-stream-publisher-outbox"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "laravel-archipelago",
  "laravel-rust",
@@ -1768,7 +1768,7 @@ dependencies = [
 
 [[package]]
 name = "laravel-archipelago-stream-transport-redis"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "laravel-archipelago",
  "laravel-rust",

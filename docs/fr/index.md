@@ -42,7 +42,8 @@ n'installez que ceux que vous utilisez. Pour un autre système que Redis ou HTTP
 
 Cette documentation suit un seul projet, du début à la fin : une passerelle, un service `iam` qui
 possède les utilisateurs, un service `notifications` qui leur écrit et un service `analytics` qui
-compte les inscriptions. [Le projet d'exemple](/fr/understand/example).
+enregistre les inscriptions et les mails reçus, puis calcule les statistiques par heure.
+[Le projet d'exemple](/fr/understand/example).
 
 ## Les patrons appliqués
 
