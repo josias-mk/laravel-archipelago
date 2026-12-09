@@ -29,8 +29,27 @@ pub(crate) struct Direct;
 
 impl Publisher for Direct {
     async fn emit(&self, envelope: Envelope) -> laravel::Result<()> {
-        laravel::db::after_commit(move || async move { send(&[envelope]).await.into_result().map(drop) }).await
+        after_commit(move || async move { send(&[envelope]).await.into_result().map(drop) }).await
     }
+}
+
+// without the `database` feature there is no transaction: the work runs at once
+#[cfg(feature = "database")]
+pub(crate) async fn after_commit<F, Fut>(work: F) -> laravel::Result<()>
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = laravel::Result<()>> + Send + 'static,
+{
+    laravel::db::after_commit(work).await
+}
+
+#[cfg(not(feature = "database"))]
+pub(crate) async fn after_commit<F, Fut>(work: F) -> laravel::Result<()>
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = laravel::Result<()>> + Send + 'static,
+{
+    work().await
 }
 
 // Publisher in a form a catalogue can hold

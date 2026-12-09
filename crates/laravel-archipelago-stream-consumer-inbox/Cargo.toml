@@ -12,7 +12,7 @@ categories.workspace = true
 
 [dependencies]
 futures-util.workspace = true
-laravel-archipelago.workspace = true
+laravel-archipelago = { workspace = true, features = ["database"] }
 laravel-rust = { workspace = true, features = ["database"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["time"] }

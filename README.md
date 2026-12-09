@@ -54,16 +54,28 @@ HTTP carries the calls and Redis Streams carries the events, each in its own cra
 
 ## Install
 
+A gateway that only calls `iam` needs no database driver:
+
 ```toml
 [dependencies]
-laravel-archipelago = "0.1"
-laravel-archipelago-rpc-http = "0.1"
-laravel-archipelago-stream-transport-redis = "0.1"
-laravel-archipelago-stream-publisher-outbox = "0.1"
+laravel-rust = { version = "0.1.5", default-features = false }
+laravel-archipelago = "0.2"
+laravel-archipelago-rpc-http = "0.2"
 ```
 
-Your application must enable a database driver of Laravel Rust (`database-postgres`, `database-mysql` or
-`database-sqlite`): these crates do not choose one for you.
+For an RPC-only gateway, set `EVENT_STREAM_PUBLISHER_DRIVER=direct` instead of the default outbox publisher and
+`EVENT_STREAM_TRANSPORT_DRIVER=memory` instead of configuring an event transport.
+
+For `notifications` to keep the users of `iam`, enable the core's `database` feature and choose a Laravel Rust
+database driver. The outbox and inbox crates enable the core's feature themselves, but do not choose the driver:
+
+```toml
+[dependencies]
+laravel-rust = { version = "0.1.5", default-features = false, features = ["database-postgres", "redis"] }
+laravel-archipelago = { version = "0.2", features = ["database"] }
+laravel-archipelago-stream-transport-redis = "0.2"
+laravel-archipelago-stream-publisher-outbox = "0.2"
+```
 
 ## Documentation
 

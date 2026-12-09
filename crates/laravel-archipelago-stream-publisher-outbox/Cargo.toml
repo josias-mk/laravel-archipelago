@@ -11,7 +11,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
-laravel-archipelago.workspace = true
+laravel-archipelago = { workspace = true, features = ["database"] }
 laravel-rust = { workspace = true, features = ["database", "redis"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["time"] }

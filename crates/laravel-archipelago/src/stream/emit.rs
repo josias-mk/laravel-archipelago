@@ -10,8 +10,7 @@ use crate::stream::publishers::send;
 use crate::stream::streams::Streams;
 use crate::stream::{Envelope, Event, StreamInterceptors};
 
-// the date travels with six digits of the second, so the envelope keeps exactly what it sends: a clock with
-// nanoseconds (Linux) would otherwise give a date that its own JSON does not read back
+// six digits of the second, as in the JSON: a nanosecond clock would not read back equal
 fn emitted_now() -> Timestamp {
     let now = laravel::now().timestamp();
 
@@ -26,6 +25,7 @@ pub(crate) async fn emit<E: Event>(event: E, recipients: Vec<String>) -> laravel
 }
 
 // an event of the package's own, such as `archipelago.shadow.changed`, on the stream its copy names
+#[cfg(feature = "database")]
 pub(crate) async fn emit_on(stream: &str, name: &str, payload: serde_json::Value, recipients: Vec<String>) -> laravel::Result<()> {
     laravel::config().section::<Archipelago>().stream_driver(stream)?;
 
@@ -50,7 +50,7 @@ async fn emit_envelope(envelope: Envelope) -> laravel::Result<()> {
     let last = move |envelope: Envelope| -> BoxFuture<'_, laravel::Result<()>> {
         Box::pin(async move {
             if streams.faked() {
-                return laravel::db::after_commit(move || async move {
+                return crate::stream::publishers::after_commit(move || async move {
                     send(&[envelope]).await.into_result().map(drop)
                 })
                 .await;

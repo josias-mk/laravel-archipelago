@@ -4,6 +4,7 @@ use std::str::FromStr;
 use laravel::config::Section;
 use laravel::time::ExactDuration;
 
+#[cfg(feature = "database")]
 use crate::shadow::{Keeper, Kept};
 use crate::stream::{HandlerOptions, OnHandleFailure, Stream};
 use crate::wait::Backoff;
@@ -61,22 +62,26 @@ pub struct Archipelago {
     #[env("EVENT_STREAM_ARCHIVE_DISK")]
     pub archive_disk: String,
     // how many rows of a source `shadows:announce`, or the answer to `shadows:want`, reads at a time
+    #[cfg(feature = "database")]
     #[env("SHADOW_ANNOUNCE_SIZE", default = 100)]
     pub shadow_announce_size: u32,
     handler_crates: BTreeSet<String>,
     streams: BTreeMap<String, Stream>,
+    #[cfg(feature = "database")]
     kept: Vec<Kept>,
 }
 
 impl Archipelago {
     // a copy of another service's rows this service keeps: `keep::<UserShadow>()` keeps all of it; a keeper of
     // the service's own, such as `keep::<MailableUsers>()`, redefines what it keeps
+    #[cfg(feature = "database")]
     pub fn keep<K: Keeper>(&mut self) -> &mut Self {
         self.kept.push(Kept::of::<K>());
 
         self
     }
 
+    #[cfg(feature = "database")]
     pub(crate) fn kept(&self) -> &[Kept] {
         &self.kept
     }

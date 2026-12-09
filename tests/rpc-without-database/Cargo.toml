@@ -1,0 +1,16 @@
+[package]
+name = "rpc-without-database"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "app"
+
+[workspace]
+
+[dependencies]
+laravel-rust = { version = "0.1.5", default-features = false }
+laravel-archipelago = { path = "../../crates/laravel-archipelago" }
+laravel-archipelago-rpc-http = { path = "../../crates/laravel-archipelago-rpc-http" }
+serde = { version = "1", features = ["derive"] }

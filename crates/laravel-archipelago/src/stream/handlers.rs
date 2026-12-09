@@ -140,12 +140,14 @@ tokio::task_local! {
     static EMITTER: String;
 }
 
+#[cfg(feature = "database")]
 fn emitter() -> String {
     EMITTER.try_with(Clone::clone).unwrap_or_default()
 }
 
 // the package's handlers of the copies, run by every service: they do nothing for a service that keeps no copy
 // of the source, or owns no source wanted
+#[cfg(feature = "database")]
 inventory::submit! {
     __Handler {
         crate_name: env!("CARGO_CRATE_NAME"),
@@ -158,6 +160,7 @@ inventory::submit! {
     }
 }
 
+#[cfg(feature = "database")]
 inventory::submit! {
     __Handler {
         crate_name: env!("CARGO_CRATE_NAME"),

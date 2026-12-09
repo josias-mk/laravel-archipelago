@@ -3,6 +3,7 @@ mod console;
 mod foundation;
 mod sync;
 pub mod rpc;
+#[cfg(feature = "database")]
 pub mod shadow;
 pub mod stream;
 pub mod testing;

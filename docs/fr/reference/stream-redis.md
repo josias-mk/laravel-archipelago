@@ -5,7 +5,7 @@ fournisseur, `RedisStreamServiceProvider`, l'enregistre sous le nom `redis`. Il 
 Un autre système se branche par son propre pilote : voir [écrire un pilote](/fr/extend/driver).
 
 ```toml
-laravel-archipelago-stream-transport-redis = "0.1"
+laravel-archipelago-stream-transport-redis = "0.2"
 ```
 
 ## Réglages

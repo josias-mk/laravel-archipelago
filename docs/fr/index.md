@@ -20,10 +20,10 @@ dépend que de Laravel Rust.
 
 ```toml
 # services/iam/Cargo.toml, sous [dependencies]
-laravel-archipelago = "0.1"
-laravel-archipelago-rpc-http = "0.1"
-laravel-archipelago-stream-transport-redis = "0.1"
-laravel-archipelago-stream-publisher-outbox = "0.1"
+laravel-archipelago = { version = "0.2", features = ["database"] }
+laravel-archipelago-rpc-http = "0.2"
+laravel-archipelago-stream-transport-redis = "0.2"
+laravel-archipelago-stream-publisher-outbox = "0.2"
 common = { path = "../../common" }
 ```
 

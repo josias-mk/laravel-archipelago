@@ -32,15 +32,18 @@ impl ServiceProvider for ArchipelagoServiceProvider {
         app.singleton(async |app| Ok(Streams::new(app)));
 
         // migrate creates the copies the service keeps, and where their removals are remembered
-        let kept = app.config().section::<Archipelago>().kept().to_vec();
-        if !kept.is_empty() {
-            app.migrations().add(laravel::db::migrations!("database/shadows"));
-        }
-        let mut added = Vec::new();
-        for kept in kept {
-            if !added.contains(&(kept.service, kept.source)) {
-                added.push((kept.service, kept.source));
-                app.migrations().add((kept.migrations)());
+        #[cfg(feature = "database")]
+        {
+            let kept = app.config().section::<Archipelago>().kept().to_vec();
+            if !kept.is_empty() {
+                app.migrations().add(laravel::db::migrations!("database/shadows"));
+            }
+            let mut added = Vec::new();
+            for kept in kept {
+                if !added.contains(&(kept.service, kept.source)) {
+                    added.push((kept.service, kept.source));
+                    app.migrations().add((kept.migrations)());
+                }
             }
         }
     }
@@ -78,6 +81,7 @@ impl ServiceProvider for ArchipelagoServiceProvider {
             )));
         }
         // an owner whose model lacks a column of its copy would announce it empty
+        #[cfg(feature = "database")]
         for source in crate::shadow::sources(archipelago) {
             let missing = (source.missing)();
             if !missing.is_empty() {

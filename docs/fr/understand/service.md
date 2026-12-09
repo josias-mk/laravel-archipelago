@@ -10,14 +10,19 @@ un nom, l'adresse de ceux qu'il appelle et un Redis commun.
 
 ```toml
 # services/analytics/Cargo.toml, sous [dependencies]
-laravel-archipelago = "0.1"
-laravel-archipelago-rpc-http = "0.1"
-laravel-archipelago-stream-transport-redis = "0.1"
-laravel-archipelago-stream-publisher-outbox = "0.1"
+laravel-archipelago = { version = "0.2", features = ["database"] }
+laravel-archipelago-rpc-http = "0.2"
+laravel-archipelago-stream-transport-redis = "0.2"
+laravel-archipelago-stream-publisher-outbox = "0.2"
 common = { path = "../../common" }
 ```
 
 ## Les fournisseurs
+
+`analytics` active l'option `database` du cœur parce que `keep::<UserShadow>()` garde la copie des
+utilisateurs dans la base d'`analytics`. L'outbox active aussi cette option pour sa propre table. Une
+passerelle qui ne fait que des appels HTTP à `iam` utilise le cœur et `rpc-http` sans cette option ni
+moteur de base de données Laravel Rust.
 
 Le paquet, ses transports et le code commun s'activent par leurs fournisseurs :
 
