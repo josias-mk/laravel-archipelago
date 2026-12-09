@@ -2,9 +2,27 @@
 
 Crates for [Laravel Rust](https://github.com/laravel/rust-framework) applications that run as separate services. They
 add three things: a call from one service to another, an event that many services read, and a read-only copy of
-another service's rows.
+another service's rows. Calls and events use replaceable transports: choose a provided transport or write your own
+without changing the code that sends calls or handles events.
 
 ## A call
+
+`Grants` is the message shared by `analytics` and `iam`:
+
+```rust
+use laravel::validation::Validate;
+use laravel_archipelago::rpc::Message;
+use serde::{Deserialize, Serialize};
+
+#[derive(Message, Serialize, Deserialize, Validate)]
+#[rpc(service = "iam", answer = Vec<String>)]
+pub struct Grants {
+    #[validate(min_value(1))]
+    pub user_id: i64,
+}
+```
+
+`analytics` sends the message to `iam`:
 
 ```rust
 let grants = rpc::send(Grants { user_id: 42 }).await?;
@@ -16,6 +34,33 @@ returns the permissions, and the package serves the route.
 
 ## An event
 
+`UserRegistered` is shared by `iam` and the services that listen for registrations:
+
+```rust
+use laravel_archipelago::stream::Event;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Event, Clone, Serialize, Deserialize)]
+#[event(name = "iam.user.registered", version = 2, upcast = upcast)]
+pub struct UserRegistered {
+    pub user_id: i64,
+}
+
+fn upcast(from: u32, mut value: Value) -> Value {
+    if from == 1
+        && let Some(fields) = value.as_object_mut()
+        && let Some(id) = fields.remove("id")
+    {
+        fields.insert("user_id".to_owned(), id);
+    }
+
+    value
+}
+```
+
+`iam` emits the event when registering a user:
+
 ```rust
 db::transaction(async |_tx| {
     let user = create!(User { name, email, password, locale }).await?;
@@ -26,8 +71,9 @@ db::transaction(async |_tx| {
 .await
 ```
 
-`iam` saves the user and announces `UserRegistered` in one transaction. The event is written in `iam`'s database with
-the user, and sent after the commit, so a crash between the two does not lose it. A service that has a function marked
+With the outbox publisher, `iam` saves the user and `UserRegistered` in one transaction. The publisher sends the
+event after the transaction commits; if the process stops first, the event remains in the database for a later attempt.
+A service that has a function marked
 `#[stream_handler]` for `UserRegistered`, such as `notifications`, receives it. `iam` does not know who listens.
 
 ## A read-only copy
@@ -40,7 +86,13 @@ config.section_mut::<Archipelago>().keep::<UserShadow>();
 change, and the package writes it. `notifications` reads the table like any model, with
 `UserShadow::find_or_fail(user_id)`, and cannot write it.
 
-HTTP carries the calls and Redis Streams carries the events, each in its own crate. You can replace them with your own.
+## Choose your transports
+
+The HTTP transport carries calls; the Redis Streams transport carries events. Each transport is a separate crate.
+You can use the provided transports or write your own and select it in the configuration.
+
+For example, `analytics` still sends `Grants` with `rpc::send` when you replace the HTTP transport. The transport
+changes how the call reaches `iam`; the code that sends `Grants` stays the same.
 
 ## Libraries
 
@@ -80,8 +132,8 @@ laravel-archipelago-stream-publisher-outbox = "0.2"
 ## Documentation
 
 The documentation is in [`docs`](docs). It follows one example from start to end: a gateway, an `iam` service that
-owns the users, a `notifications` service that welcomes each new user, and an `analytics` service that counts
-registrations and mails per hour. The code of that example is in [`examples`](examples), and its tests pass.
+owns the users, a `notifications` service that welcomes each new user, and an `analytics` service that records
+registrations and mails, then calculates statistics each hour. The code of that example is in [`examples`](examples).
 
 To read the documentation in a browser:
 
