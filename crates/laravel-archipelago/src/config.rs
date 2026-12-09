@@ -28,9 +28,9 @@ pub struct Archipelago {
     pub rpc_breaker_failure_count: u32,
     #[env("RPC_BREAKER_OPEN_TIME", seconds, default = 10)]
     pub rpc_breaker_open_time: ExactDuration,
-    // how long RejectReplays remembers the ID of a call it let through
-    #[env("RPC_REJECT_REPLAYS_TIME", seconds, default = 60)]
-    pub rpc_reject_replays_time: ExactDuration,
+    // how long RetryGuard remembers the ID of a call it let through
+    #[env("RPC_RETRY_GUARD_TIME", seconds, default = 60)]
+    pub rpc_retry_guard_time: ExactDuration,
     #[env("EVENT_STREAM_TRANSPORT_DRIVER", default = "redis")]
     pub transport_driver: String,
     #[env("EVENT_STREAM_CONSUMER_WAIT_TIME", seconds, default = 5)]

@@ -32,6 +32,32 @@ let grants = rpc::send(Grants { user_id: 42 }).await?;
 an HTTP request signed with a secret that the services share. `iam` writes a function marked `#[answers]` that
 returns the permissions, and the package serves the route.
 
+`iam` answers `Grants` without adding an interceptor to this answer:
+
+```rust
+use common::iam::rpc::Grants;
+use laravel::db::{self, col};
+use laravel_archipelago::rpc::answers;
+
+#[answers(interceptors = [])]
+pub async fn grants(message: Grants) -> laravel::Result<Option<Vec<String>>> {
+    let mut names: Vec<String> = db::table("permissions as p")
+        .join("permission_role as pr", col("pr.permission_id").eq(col("p.id")))
+        .join("role_user as ru", col("ru.role_id").eq(col("pr.role_id")))
+        .filter(col("ru.user_id").eq(message.user_id))
+        .pluck::<String>("p.name")
+        .await?;
+
+    names.sort();
+    names.dedup();
+
+    Ok(Some(names))
+}
+```
+
+The empty list adds no interceptor to this answer. In the example application, `iam` installs `RetryGuard` for all
+its answers; it remembers call identifiers in a shared cache so another instance also refuses a repeated call.
+
 ## An event
 
 `UserRegistered` is shared by `iam` and the services that listen for registrations:
@@ -76,7 +102,74 @@ event after the transaction commits; if the process stops first, the event remai
 A service that has a function marked
 `#[stream_handler]` for `UserRegistered`, such as `notifications`, receives it. `iam` does not know who listens.
 
+In `analytics`, `record_signup` records the registration. A second delivery finds the existing row:
+
+```rust
+use common::iam::events::UserRegistered;
+use laravel::model::create;
+use laravel_archipelago::stream::stream_handler;
+
+use crate::models::Signup;
+
+#[stream_handler]
+pub async fn record_signup(event: UserRegistered) -> laravel::Result<()> {
+    Signup::first_or_create(Signup::user_id.eq(event.user_id), create!(Signup { .. })).await?;
+
+    Ok(())
+}
+```
+
 ## A read-only copy
+
+The shared `UserShadow` defines the user fields that `iam` makes available to other services:
+
+```rust
+use laravel::model::model;
+use laravel::time::Timestamp;
+use laravel_archipelago::shadow::shadow;
+
+#[shadow(service = "iam", source = "users", migrations = "src/iam/database/shadows/users")]
+#[model(table = "iam_users")]
+pub struct UserShadow {
+    pub id: i64,
+    pub name: String,
+    pub email: String,
+    pub locale: String,
+    pub email_verified_at: Option<Timestamp>,
+    pub updated_at: Timestamp,
+}
+```
+
+In `iam`, the `User` model names this copy with `#[shadowed(UserShadow)]`. The package announces changes to the
+shared fields when `iam` changes a user:
+
+```rust
+use common::iam::shadows::UserShadow;
+use laravel::auth::{Authenticatable, RememberToken};
+use laravel::hash::PasswordHash;
+use laravel::model::model;
+use laravel::time::Timestamp;
+use laravel_archipelago::shadow::shadowed;
+
+#[shadowed(UserShadow)]
+#[model]
+#[derive(Authenticatable)]
+pub struct User {
+    pub id: i64,
+    pub name: String,
+    pub email: String,
+    pub locale: String,
+    pub email_verified_at: Option<Timestamp>,
+    #[serde(skip)]
+    pub password: PasswordHash,
+    #[serde(skip)]
+    pub remember_token: Option<RememberToken>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+```
+
+`notifications` declares that it keeps this copy:
 
 ```rust
 config.section_mut::<Archipelago>().keep::<UserShadow>();
@@ -115,8 +208,9 @@ laravel-archipelago = "0.2"
 laravel-archipelago-rpc-http = "0.2"
 ```
 
-For an RPC-only gateway, set `EVENT_STREAM_PUBLISHER_DRIVER=direct` instead of the default outbox publisher and
-`EVENT_STREAM_TRANSPORT_DRIVER=memory` instead of configuring an event transport.
+The gateway only calls `iam`; it does not publish or consume events. Set
+`EVENT_STREAM_PUBLISHER_DRIVER=direct` and `EVENT_STREAM_TRANSPORT_DRIVER=memory` so it uses
+the built-in drivers without an outbox database or a Redis event transport.
 
 For `notifications` to keep the users of `iam`, enable the core's `database` feature and choose a Laravel Rust
 database driver. The outbox and inbox crates enable the core's feature themselves, but do not choose the driver:

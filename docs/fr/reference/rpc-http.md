@@ -51,5 +51,5 @@ X-Rpc-Signature: hex(hmac_sha256(secret,
 | 200 | la valeur, en JSON |
 | 404 | rien à répondre |
 | 400 | message ou version inconnus |
-| 403 | signature absente, périmée ou fausse ; ou appel déjà reçu, avec [`RejectReplays`](/fr/talk/calls#refuser-un-appel-deja-recu) |
+| 403 | signature absente, périmée ou fausse ; ou appel déjà reçu, avec [`RetryGuard`](/fr/talk/calls#refuser-un-appel-deja-recu) |
 | 422 | message refusé par ses règles |

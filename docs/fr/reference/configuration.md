@@ -22,7 +22,7 @@ demande à la fois par le nom de l'opération suivi de `_SIZE` (`PULL_SIZE`, `RE
 | `RPC_TIMEOUT` | 2 s | attente maximale d'une réponse |
 | `RPC_BREAKER_FAILURE_COUNT` | 5 | échecs de suite avant la mise à l'écart d'un service |
 | `RPC_BREAKER_OPEN_TIME` | 10 s | durée de la mise à l'écart |
-| `RPC_REJECT_REPLAYS_TIME` | 60 s | durée pendant laquelle `RejectReplays` garde l'identifiant d'un appel reçu ; avec `rpc-http`, au moins le double de `RPC_HTTP_SIGNATURE_TTL`, sinon le service ne démarre pas |
+| `RPC_RETRY_GUARD_TIME` | 60 s | durée pendant laquelle `RetryGuard` garde l'identifiant d'un appel reçu ; avec `rpc-http`, au moins le double de `RPC_HTTP_SIGNATURE_TTL`, sinon le service ne démarre pas |
 | `EVENT_STREAM_TRANSPORT_DRIVER` | `redis` | vers quel serveur partent les événements |
 | `EVENT_STREAM_CONSUMER_WAIT_TIME` | 5 s | attente d'un nouvel événement, interrompue dès qu'il arrive |
 | `EVENT_STREAM_CONSUMER_PULL_SIZE` | 50 | événements qu'un processus prend à chaque `pull`, et garde jusqu'à les confirmer |

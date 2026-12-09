@@ -64,15 +64,15 @@ impl RpcInterceptors {
     }
 }
 
-pub struct RejectReplays;
+pub struct RetryGuard;
 
-impl RpcInterceptor for RejectReplays {
+impl RpcInterceptor for RetryGuard {
     async fn incoming(&self, call: &Call, next: Next<'_>) -> laravel::Result<Option<Value>> {
         let Some(id) = call.headers.get("call-id") else {
             laravel::abort!(403);
         };
-        // RPC_REJECT_REPLAYS_TIME: rpc-http doesn't start when it's shorter than the time a signature stays accepted
-        let remembered = std::time::Duration::from(laravel::config().section::<Archipelago>().rpc_reject_replays_time);
+        // RPC_RETRY_GUARD_TIME: rpc-http doesn't start when it's shorter than the time a signature stays accepted
+        let remembered = std::time::Duration::from(laravel::config().section::<Archipelago>().rpc_retry_guard_time);
         if !cache::add(&format!("archipelago:call-id:{id}"), true, remembered).await? {
             laravel::abort!(403);
         }

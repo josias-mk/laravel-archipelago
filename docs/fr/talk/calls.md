@@ -491,7 +491,7 @@ encore bonne. Pour `Grants`, ce n'est qu'une lecture de plus. Pour un appel qui 
 l'action serait exécutée deux fois.
 
 Le paquet met dans les en-têtes de chaque appel qui part un identifiant tiré au hasard, `call-id`,
-signé avec le reste. L'intercepteur `RejectReplays`, fourni par le paquet, refuse un appel dont il a
+signé avec le reste. L'intercepteur `RetryGuard`, fourni par le paquet, refuse un appel dont il a
 déjà vu l'identifiant :
 
 ```rust
@@ -502,9 +502,9 @@ use serde_json::Value;
 use crate::Archipelago;
 use crate::rpc::{Call, Next, RpcInterceptor};
 
-pub struct RejectReplays;
+pub struct RetryGuard;
 
-impl RpcInterceptor for RejectReplays {
+impl RpcInterceptor for RetryGuard {
     fn outgoing(&self, _call: &mut Call) {}
 
     // l'appel arrive : refusé si son identifiant a déjà été vu
@@ -512,9 +512,9 @@ impl RpcInterceptor for RejectReplays {
         let Some(id) = call.headers.get("call-id") else {
             laravel::abort!(403);
         };
-        // RPC_REJECT_REPLAYS_TIME : rpc-http refuse de démarrer s'il est plus court que le double de
+        // RPC_RETRY_GUARD_TIME : rpc-http refuse de démarrer s'il est plus court que le double de
         // RPC_HTTP_SIGNATURE_TTL, la durée pendant laquelle une signature reste acceptée
-        let remembered = std::time::Duration::from(laravel::config().section::<Archipelago>().rpc_reject_replays_time);
+        let remembered = std::time::Duration::from(laravel::config().section::<Archipelago>().rpc_retry_guard_time);
         if !cache::add(&format!("archipelago:call-id:{id}"), true, remembered).await? {
             laravel::abort!(403);
         }
@@ -524,7 +524,7 @@ impl RpcInterceptor for RejectReplays {
 }
 ```
 
-`RejectReplays` garde l'identifiant de chaque appel reçu dans le cache du service. Ce cache doit être
+`RetryGuard` garde l'identifiant de chaque appel reçu dans le cache du service. Ce cache doit être
 commun à toutes les instances du service : réglez `CACHE_STORE=database` ou `redis`. Avec `memory`, la
 valeur par défaut, chaque instance a son propre cache, et un appel copié puis renvoyé à une autre
 instance passe. Comme il interroge ce cache à chaque appel reçu, il n'est pas actif par défaut. Activez-le là où un appel rejoué ferait du tort.
@@ -535,7 +535,7 @@ Pour toutes les réponses d'`iam` :
 // services/iam/src/app.rs, les intercepteurs
 use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
-use laravel_archipelago::rpc::RejectReplays;
+use laravel_archipelago::rpc::RetryGuard;
 use laravel_archipelago::{ArchipelagoServiceProvider, WithInterceptors};
 
 pub fn configure() -> ApplicationBuilder {
@@ -545,21 +545,21 @@ pub fn configure() -> ApplicationBuilder {
         })
         .with_interceptors(|interceptors| {
             interceptors.rpc(|rpc| {
-                rpc.append(RejectReplays);
+                rpc.append(RetryGuard);
             });
         })
 }
 ```
 
-Pour une seule réponse :
+Pour cette seule réponse, une liste vide n'ajoute aucun intercepteur ; les intercepteurs globaux du service restent actifs :
 
 ```rust
-// services/iam/src/rpc/grants.rs, avec RejectReplays pour cette seule réponse
+// services/iam/src/rpc/grants.rs, sans intercepteur ajouté à cette seule réponse
 use common::iam::rpc::Grants;
 use laravel::db::{self, col};
-use laravel_archipelago::rpc::{RejectReplays, answers};
+use laravel_archipelago::rpc::answers;
 
-#[answers(interceptors = [RejectReplays])]
+#[answers(interceptors = [])]
 pub async fn grants(message: Grants) -> laravel::Result<Option<Vec<String>>> {
     let mut names: Vec<String> = db::table("permissions as p")
         .join("permission_role as pr", col("pr.permission_id").eq(col("p.id")))

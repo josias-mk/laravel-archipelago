@@ -81,6 +81,6 @@ func TestAnEachCallHasANewCallID(t *testing.T) {
 	client.Call("iam", 1, "find-user-by-token", map[string]any{"token": "k3J"}, time.Now())
 
 	if len(seen) != 2 {
-		t.Errorf("RejectReplays refuses a call-id seen twice: got %d distinct contexts for 2 calls", len(seen))
+		t.Errorf("RetryGuard refuses a call-id seen twice: got %d distinct contexts for 2 calls", len(seen))
 	}
 }

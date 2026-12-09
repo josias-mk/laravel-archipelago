@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use laravel::testing::prelude::*;
 use laravel_archipelago::WithInterceptors;
-use laravel_archipelago::rpc::{self, Call, RejectReplays, answers};
+use laravel_archipelago::rpc::{self, Call, RetryGuard, answers};
 use serde_json::{Value, json};
 
 use crate::common::{Grants, GrantsV2, service};
@@ -14,7 +14,7 @@ async fn grants(message: Grants) -> laravel::Result<Option<Vec<String>>> {
     Ok(common::grants(&message))
 }
 
-#[answers(interceptors = [RejectReplays])]
+#[answers(interceptors = [RetryGuard])]
 async fn grants_in_one_service(message: GrantsV2) -> laravel::Result<Option<Vec<String>>> {
     Ok(Some(vec![format!("{}.signups.read", message.service)]))
 }
@@ -27,7 +27,7 @@ fn iam_refusing_every_replay() -> Application {
     service("iam")
         .with_interceptors(|interceptors| {
             interceptors.rpc(|rpc| {
-                rpc.append(RejectReplays);
+                rpc.append(RetryGuard);
             });
         })
         .create()

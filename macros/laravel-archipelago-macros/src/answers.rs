@@ -21,7 +21,7 @@ impl Parse for Args {
                     value => {
                         return Err(syn::Error::new_spanned(
                             value,
-                            "`interceptors` takes a list, as in `interceptors = [RejectReplays]`",
+                            "`interceptors` takes a list, as in `interceptors = [RetryGuard]`",
                         ));
                     }
                 },

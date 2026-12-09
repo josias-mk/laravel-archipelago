@@ -11,7 +11,7 @@ use laravel::http::client;
 use laravel::redis::{self, Commands};
 use laravel::time::ToSpan;
 use laravel::validation::Validate;
-use laravel_archipelago::rpc::{self, Message, RejectReplays, Unavailable, answers};
+use laravel_archipelago::rpc::{self, Message, RetryGuard, Unavailable, answers};
 use laravel_archipelago::{Archipelago, ArchipelagoServiceProvider};
 use laravel_archipelago_rpc_http::{RpcHttp, RpcHttpServiceProvider};
 use serde::{Deserialize, Serialize};
@@ -31,7 +31,7 @@ struct Grants {
 }
 
 // iam: Ada (42) is an analyst, Bob (7) has no role, nobody else exists
-#[answers(interceptors = [RejectReplays])]
+#[answers(interceptors = [RetryGuard])]
 async fn grants(message: Grants) -> laravel::Result<Option<Vec<String>>> {
     Ok(match message.user_id {
         42 => Some(vec!["analytics.signups.read".to_owned()]),
@@ -304,7 +304,7 @@ async fn iam_does_not_start_when_it_forgets_a_call_before_its_signature_expires(
         .to_string();
 
     assert!(
-        error.contains("RPC_REJECT_REPLAYS_TIME is 60 s, shorter than the 240 s a signature stays accepted"),
+        error.contains("RPC_RETRY_GUARD_TIME is 60 s, shorter than the 240 s a signature stays accepted"),
         "{error}"
     );
 }
@@ -312,7 +312,7 @@ async fn iam_does_not_start_when_it_forgets_a_call_before_its_signature_expires(
 #[tokio::test]
 async fn iam_starts_when_it_remembers_a_call_as_long_as_its_signature_is_accepted() {
     service("iam")
-        .with_envs([("RPC_HTTP_SIGNATURE_TTL", "120"), ("RPC_REJECT_REPLAYS_TIME", "240")])
+        .with_envs([("RPC_HTTP_SIGNATURE_TTL", "120"), ("RPC_RETRY_GUARD_TIME", "240")])
         .create()
         .boot()
         .await

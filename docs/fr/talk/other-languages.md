@@ -260,7 +260,7 @@ func (c Client) Call(service string, version int, message string, payload any, n
 	}
 
 	timestamp := strconv.FormatInt(now.Unix(), 10)
-	// refused by RejectReplays if it comes back a second time
+	// refused by RetryGuard if it comes back a second time
 	context, err := json.Marshal(map[string]string{"call-id": id})
 	if err != nil {
 		return nil, false

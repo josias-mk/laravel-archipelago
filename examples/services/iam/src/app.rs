@@ -1,7 +1,7 @@
 use common::foundation::FoundationServiceProvider;
 use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
-use laravel_archipelago::rpc::RejectReplays;
+use laravel_archipelago::rpc::RetryGuard;
 use laravel_archipelago::{ArchipelagoServiceProvider, WithInterceptors};
 use laravel_archipelago_rpc_http::RpcHttpServiceProvider;
 use laravel_archipelago_stream_publisher_outbox::OutboxPublisherServiceProvider;
@@ -21,7 +21,7 @@ pub fn configure() -> ApplicationBuilder {
         })
         .with_interceptors(|interceptors| {
             interceptors.rpc(|rpc| {
-                rpc.append(RejectReplays);
+                rpc.append(RetryGuard);
             });
         })
         .with_routing(|routing, _| {

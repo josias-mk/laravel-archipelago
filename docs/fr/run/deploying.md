@@ -40,7 +40,7 @@ Les migrations passent avant le démarrage : `./notifications migrate --force`.
 ## Plusieurs instances
 
 - Les appels et les demandes se répartissent entre elles.
-- Si un service active [`RejectReplays`](/fr/talk/calls#refuser-un-appel-deja-recu), réglez
+- Si un service active [`RetryGuard`](/fr/talk/calls#refuser-un-appel-deja-recu), réglez
   `CACHE_STORE` sur `redis` ou `database`. Sinon chaque instance garde pour elle les appels déjà
   reçus, et un appel copié peut être rejoué sur une autre.
 - Si vous lancez `stream:consume` sur plusieurs instances d'un service, ce qui se passe dépend du
