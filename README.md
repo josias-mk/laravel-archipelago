@@ -55,8 +55,9 @@ pub async fn grants(message: Grants) -> laravel::Result<Option<Vec<String>>> {
 }
 ```
 
-The empty list adds no interceptor to this answer; globally installed interceptors still run. In the example
-application, `iam` installs `RetryGuard` for all its answers. `RetryGuard` remembers call identifiers in Laravel
+An interceptor adds a check or modifies an outgoing call. The empty list adds no interceptor to this answer;
+globally installed interceptors still run. In the example application, `iam` installs `RetryGuard` for all its
+answers. `RetryGuard` remembers call identifiers in Laravel
 Rust's cache and refuses an identifier already received. With multiple instances of `iam`, set `CACHE_STORE=redis`
 or `CACHE_STORE=database` so every instance checks the same cache.
 
@@ -99,27 +100,11 @@ db::transaction(async |_tx| {
 .await
 ```
 
-With the outbox publisher, `iam` saves the user and `UserRegistered` in one transaction. The publisher sends the
-event after the transaction commits; if the process stops first, the event remains in the database for a later attempt.
+The publisher takes responsibility for sending emitted events. With the `outbox` publisher, `iam` saves the user
+and `UserRegistered` in one transaction. The publisher sends the event after the transaction commits; if the
+process stops first, the event remains in the database for a later attempt.
 A service that has a function marked
 `#[stream_handler]` for `UserRegistered`, such as `notifications`, receives it. `iam` does not know who listens.
-
-In `analytics`, `record_signup` records the registration. A second delivery finds the existing row:
-
-```rust
-use common::iam::events::UserRegistered;
-use laravel::model::create;
-use laravel_archipelago::stream::stream_handler;
-
-use crate::models::Signup;
-
-#[stream_handler]
-pub async fn record_signup(event: UserRegistered) -> laravel::Result<()> {
-    Signup::first_or_create(Signup::user_id.eq(event.user_id), create!(Signup { .. })).await?;
-
-    Ok(())
-}
-```
 
 ## A read-only copy
 
@@ -138,6 +123,7 @@ pub struct UserShadow {
     pub email: String,
     pub locale: String,
     pub email_verified_at: Option<Timestamp>,
+    pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
 ```
@@ -193,11 +179,11 @@ changes how the call reaches `iam`; the code that sends `Grants` stays the same.
 
 | Crate | What it does |
 |---|---|
-| `laravel-archipelago` | calls, events, copies, interceptors and the commands (`stream:consume`, `stream:publish`, `stream:trim`…) |
+| `laravel-archipelago` | calls, events, copies, interceptors and stream commands such as `stream:consume` and `stream:trim` |
 | `laravel-archipelago-rpc-http` | sends and receives calls over HTTP |
 | `laravel-archipelago-stream-transport-redis` | carries events over Redis Streams |
-| `laravel-archipelago-stream-publisher-outbox` | writes events in the database, then sends them after the commit |
-| `laravel-archipelago-stream-consumer-inbox` | writes events in the database on arrival, then handles them |
+| `laravel-archipelago-stream-publisher-outbox` | stores events before sending; `stream:publish` resumes sending after a process stops |
+| `laravel-archipelago-stream-consumer-inbox` | stores received events before handling; commits each handler's writes with its completion record |
 
 ## Install
 
@@ -228,11 +214,15 @@ laravel-archipelago-stream-publisher-outbox = "0.2"
 Then [register the providers and configure the service](docs/fr/understand/service.md): its name, the address of
 `iam`, the shared signing secret and the Redis connection used for events.
 
+HTTP calls require a separate server process: set `RPC_HTTP_PORT` and run `./iam rpc:serve`.
+The web server always refuses call routes, including when `RPC_HTTP_PORT` is unset. The call server
+refuses application routes. Callers use the dedicated port in `iam`'s configured address.
+
 ## Documentation
 
 The documentation is in [`docs`](docs). It follows one example from start to end: a gateway, an `iam` service that
 owns the users, a `notifications` service that welcomes each new user, and an `analytics` service that records
-registrations and mails, then calculates statistics each hour. The code of that example is in [`examples`](examples).
+registration statistics each hour from its user copy. The code of that example is in [`examples`](examples).
 
 To read the documentation in a browser:
 

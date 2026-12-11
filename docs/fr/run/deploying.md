@@ -7,10 +7,11 @@ déploiement doit garantir, quel que soit l'outil.
 
 | Processus | Commande | Quand |
 |---|---|---|
-| serveur | `./notifications` | toujours |
-| publication | `./notifications stream:publish` | s'il émet des événements, avec `EVENT_STREAM_PUBLISHER_DRIVER=outbox` (le défaut) |
-| consommateur | `./notifications stream:consume` | s'il écoute des événements |
-| file | `./notifications queue:work` | s'il met des jobs en file |
+| serveur HTTP | `./notifications` | demandes HTTP |
+| serveur des appels internes | `./notifications rpc:serve` | réponses aux appels signés |
+| reprise des envois | `./notifications stream:publish` | envoi `outbox` |
+| traitement des événements | `./notifications stream:consume` | événements reçus |
+| traitement des mails en file | `./notifications queue:work` | mails mis en file |
 | planification | `./notifications schedule:run` | chaque minute |
 
 Les migrations passent avant le démarrage : `./notifications migrate --force`.
@@ -33,13 +34,16 @@ Les migrations passent avant le démarrage : `./notifications migrate --force`.
 
 - Seule la passerelle est exposée au public.
 - Les adresses `/{service}/rpc/…` ne passent jamais par elle.
-- Avec `RPC_HTTP_PORT`, un service n'accepte les appels que sur ce port, que vous pouvez fermer à
-  l'extérieur du réseau interne.
+- Lancez `rpc:serve` pour recevoir les appels signés, sur le port fixé par `RPC_HTTP_PORT`.
+  Le serveur web refuse toujours les appels internes ; le serveur d'appels refuse les routes
+  applicatives. Réservez l'accès au port d'appels au réseau interne
+  ([configuration du serveur](/fr/reference/rpc-http#serveur-des-appels-internes)).
 - En production, autorisez les noms d'hôte internes ([voir](/fr/talk/calls#en-production)).
 
 ## Plusieurs instances
 
-- Les appels et les demandes se répartissent entre elles.
+- Le routage vers les instances relève de votre passerelle ou de votre infrastructure réseau. Le
+  paquet ne fournit pas de répartiteur de demandes HTTP.
 - Si un service active [`RetryGuard`](/fr/talk/calls#refuser-un-appel-deja-recu), réglez
   `CACHE_STORE` sur `redis` ou `database`. Sinon chaque instance garde pour elle les appels déjà
   reçus, et un appel copié peut être rejoué sur une autre.
@@ -50,8 +54,10 @@ Les migrations passent avant le démarrage : `./notifications migrate --force`.
 
 ## Arrêt
 
-Sur `SIGTERM`, le consommateur termine l'événement en cours avant de s'arrêter. Laissez-lui au moins
-30 secondes avant de le tuer.
+Sur `SIGTERM`, la commande `stream:consume` reçoit une demande d'arrêt et laisse le traitement en
+cours se terminer. Configurez le délai d'arrêt du gestionnaire de processus pour couvrir la durée de
+ce traitement avant l'envoi d'un signal d'arrêt forcé. Ce délai dépend du travail effectué par les
+handlers de votre application, les fonctions qui traitent les événements reçus.
 
 ## Ordre de déploiement
 

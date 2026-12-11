@@ -8,9 +8,14 @@ système sans bibliothèque Rust, en respectant les formats de cette page.
 
 ## iam délivre le jeton
 
-Ada se connecte avec son adresse et son mot de passe ; `iam` lui rend un jeton et ne garde que son
-empreinte SHA-256, jamais le jeton. Une table, `access_tokens`, dit à qui il est et jusqu'à quand. Laravel Rust fournit le garde (`RequestGuard`, `request.bearer_token()`) mais ni la table ni
-la génération du jeton : `iam` les écrit.
+À la connexion d'Ada, l'action d'`iam` génère un jeton et renvoie ce jeton au client. La table
+`access_tokens` conserve seulement son empreinte SHA-256, l'identifiant d'Ada et la date d'expiration.
+Le code de génération et cette table appartiennent à l'application `iam`.
+
+Laravel Rust fournit `request.bearer_token()` pour lire le jeton d'une demande. Le contrat
+`RequestGuard` permet d'écrire le contrôle qui retrouve l'utilisateur de cette demande. La passerelle
+de l'exemple lit le jeton, demande à `iam` l'utilisateur associé et signe l'identité transmise aux
+autres applications.
 
 ```rust
 // services/iam/database/migrations/2026_12_03_000002_create_access_tokens_table.rs
@@ -55,7 +60,7 @@ use laravel::time::ExactDuration;
 
 #[derive(Debug, Clone, Section)]
 pub struct Tokens {
-    // la durée de vie d'un jeton
+    // Token lifetime.
     #[env("IAM_TOKEN_TIME", seconds, default = 2_592_000)]
     pub time: ExactDuration,
 }
@@ -138,7 +143,7 @@ pub async fn login(Valid(input): Valid<LoginRequest>) -> laravel::Result<Json<Lo
     let user = User::query().filter(User::email.eq(input.email.as_str())).first().await?;
 
     let Some(user) = user else {
-        // le même coût que pour une adresse connue : la réponse ne dit pas si l'adresse existe
+        // Keep the same cost for unknown addresses to avoid disclosing account existence.
         laravel::hash::make(&input.password).await?;
 
         return Err(laravel::abort_with(401, "Identifiants incorrects."));
@@ -170,7 +175,7 @@ pub fn routes(route: &mut Router) {
 
 ## iam reconnaît le jeton
 
-La passerelle demande à `iam` à qui est un jeton, par le message `FindUserByToken`. La réponse est
+La passerelle demande à `iam` quel utilisateur possède le jeton, par le message `FindUserByToken`. La réponse est
 l'identifiant de l'utilisateur, ou rien (404) quand le jeton est inconnu ou périmé :
 
 ```rust
@@ -179,7 +184,7 @@ use laravel::validation::Validate;
 use laravel_archipelago::rpc::Message;
 use serde::{Deserialize, Serialize};
 
-// l'utilisateur à qui est le jeton ; rien quand le jeton est inconnu ou périmé
+// The token's user; no answer for an unknown or expired token.
 #[derive(Message, Serialize, Deserialize, Validate)]
 #[rpc(service = "iam", answer = i64)]
 pub struct FindUserByToken {
@@ -218,9 +223,7 @@ En Go, l'appel entier tient dans un paquet :
 
 ```go
 // gateway/plugins/auth/rpc/rpc.go
-// Package rpc calls a service's message over HTTP, as laravel-archipelago-rpc-http serves it:
-// POST {host}/{service}/rpc/{version}/{message} with {"payload": …}, and an HMAC over the timestamp, the path,
-// the body and the context, which carries a new call-id.
+// Package rpc sends signed HTTP calls to laravel-archipelago-rpc-http.
 package rpc
 
 import (
@@ -237,15 +240,14 @@ import (
 	"time"
 )
 
-// Client calls the messages of the services behind Host, signing them with Secret.
+// Client sends calls to Host and signs them with Secret.
 type Client struct {
 	Host   string
 	Secret string
 	HTTP   *http.Client
 }
 
-// Call sends a message and returns the service's answer; false when it answers 404 (nothing to say),
-// refuses, or cannot be reached.
+// Call returns the answer, or false for 404, refused or unreachable calls.
 func (c Client) Call(service string, version int, message string, payload any, now time.Time) (json.RawMessage, bool) {
 	path := fmt.Sprintf("/%s/rpc/%d/%s", service, version, message)
 
@@ -260,7 +262,7 @@ func (c Client) Call(service string, version int, message string, payload any, n
 	}
 
 	timestamp := strconv.FormatInt(now.Unix(), 10)
-	// refused by RetryGuard if it comes back a second time
+	// RetryGuard rejects calls received again with the same ID.
 	context, err := json.Marshal(map[string]string{"call-id": id})
 	if err != nil {
 		return nil, false
@@ -297,7 +299,7 @@ func (c Client) Call(service string, version int, message string, payload any, n
 	return answer, true
 }
 
-// newCallID returns a version 4 UUID.
+// newCallID creates a version 4 UUID.
 func newCallID() (string, bool) {
 	raw := make([]byte, 16)
 	if _, err := rand.Read(raw); err != nil {
@@ -316,8 +318,7 @@ func newCallID() (string, bool) {
 
 ```go
 // gateway/plugins/auth/trustedidentity/sign.go
-// Package trustedidentity writes the X-Identity the services check: `{payload}.{hmac}`, the payload being
-// `{"sub": id, "exp": seconds}` as base64url JSON, signed with the gateway's secret.
+// Package trustedidentity signs {sub, exp} using the gateway's shared secret.
 package trustedidentity
 
 import (
@@ -329,7 +330,7 @@ import (
 	"time"
 )
 
-// Sign returns the X-Identity of a user, valid until now plus ttl.
+// Sign returns a signed identity valid for ttl from now.
 func Sign(id int64, now time.Time, ttl time.Duration, secret string) (string, error) {
 	encoded, err := json.Marshal(map[string]any{"sub": id, "exp": now.Add(ttl).Unix()})
 	if err != nil {
@@ -346,17 +347,14 @@ func Sign(id int64, now time.Time, ttl time.Duration, secret string) (string, er
 
 ## Le module de la passerelle
 
-Le module lit `Authorization: Bearer`, demande à `iam` à qui est le jeton, signe `X-Identity` et passe la
-demande au service. Sans jeton ou avec un jeton inconnu, le service n'est jamais atteint (401). La
-passerelle retire toujours l'en-tête `X-Identity` envoyé par le client avant d'ajouter le sien.
+Le greffon d'authentification lit le jeton dans `Authorization: Bearer`, demande à `iam` l'utilisateur
+associé et signe `X-Identity` avant de transmettre la demande. Sans jeton ou avec un jeton inconnu,
+le greffon répond 401 avant de joindre l'application visée. Le greffon retire l'en-tête `X-Identity`
+envoyé par le client avant d'ajouter l'identité signée.
 
 ```go
 // gateway/plugins/auth/plugin.go
-// Package gatewayauth is a Traefik middleware that authenticates each request once, at the gateway, and sends
-// the service the X-Identity it trusts.
-//
-// The client's token is opaque: iam answers which user it opens, over RPC (the message FindUserByToken),
-// on every request, so a token iam forgot stops at once. The gateway signs `{sub, exp}` with its own secret.
+// Package gatewayauth verifies tokens with iam and forwards a signed identity.
 package gatewayauth
 
 import (
@@ -371,21 +369,21 @@ import (
 	"github.com/acme/gatewayauth/trustedidentity"
 )
 
-// Config is the middleware's settings, from Traefik's dynamic configuration.
+// Config holds plugin settings from Traefik's dynamic configuration.
 type Config struct {
-	// Where iam answers its messages over RPC, and the secret every service signs them with.
+	// iam RPC address and shared signing secret.
 	Rpc       string `json:"rpc,omitempty"`
 	RpcSecret string `json:"rpcSecret,omitempty"`
-	// The secret that signs X-Identity, the same in every service (GATEWAY_SECRET).
+	// X-Identity signing secret shared with receiving applications.
 	GatewaySecret string `json:"gatewaySecret,omitempty"`
 	Header        string `json:"header,omitempty"`
-	// Seconds an X-Identity lives.
+	// X-Identity lifetime in seconds.
 	IdentityTTL int `json:"identityTtl,omitempty"`
-	// Seconds the gateway waits for iam.
+	// Maximum wait for iam's reply, in seconds.
 	RpcTimeout int `json:"rpcTimeout,omitempty"`
 }
 
-// CreateConfig gives the defaults.
+// CreateConfig supplies default settings.
 func CreateConfig() *Config {
 	return &Config{Header: "X-Identity", IdentityTTL: 60, RpcTimeout: 3}
 }
@@ -396,7 +394,7 @@ type auth struct {
 	iam    rpc.Client
 }
 
-// New builds the middleware.
+// New builds the gateway authentication middleware.
 func New(_ context.Context, next http.Handler, config *Config, _ string) (http.Handler, error) {
 	if config.Rpc == "" || config.RpcSecret == "" || config.GatewaySecret == "" {
 		return nil, errors.New("gatewayauth: rpc, rpcSecret and gatewaySecret are required")
@@ -410,7 +408,7 @@ func New(_ context.Context, next http.Handler, config *Config, _ string) (http.H
 }
 
 func (a *auth) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
-	// The client's own X-Identity is never trusted.
+	// Forward only the identity signed by the gateway.
 	req.Header.Del(a.config.Header)
 
 	identity := a.identity(req.Header.Get("Authorization"))
@@ -454,14 +452,14 @@ reste passe par `auth`. Seules les routes `/{service}/api` sont routées ; les r
 
 ```yaml
 # gateway/traefik/traefik.yml
-# Traefik's static configuration: where clients come in, where the routes are, which plugin loads.
+# Traefik static configuration: public entry point, route files and plugin.
 entryPoints:
   web:
     address: ":8000"
 
 providers:
   file:
-    # Every file of dynamic/: the routes, the middlewares.
+    # Load routes and middleware from dynamic/.
     directory: ./dynamic
 
 experimental:
@@ -473,17 +471,17 @@ experimental:
 
 ```yaml
 # gateway/traefik/dynamic/middlewares.yml
-# The middlewares the routers use. `auth` is the plugin of gateway/plugins/auth.
+# auth enables the plugin defined in gateway/plugins/auth.
 http:
   middlewares:
     auth:
       plugin:
         auth:
-          # iam's RPC: the message FindUserByToken, signed with the secret every service shares
-          rpc: {{ env "IAM_HOST" | default "http://127.0.0.1:8001" | quote }}
+          # iam address for FindUserByToken and shared RPC signing secret.
+          rpc: {{ env "IAM_HOST" | default "http://127.0.0.1:9001" | quote }}
           rpcSecret: {{ env "RPC_SECRET" | quote }}
           gatewaySecret: {{ env "GATEWAY_SECRET" | quote }}
-    # a service serves /api/v1/..., without its name
+    # Applications receive /api/v1/ routes without the service-name prefix.
     strip-iam:
       stripPrefix:
         prefixes: ["/iam"]
@@ -497,10 +495,10 @@ http:
 
 ```yaml
 # gateway/traefik/dynamic/routers.yml
-# Only the services' /{service}/api routes are routed: the RPC routes ({service}/rpc/…) stay inside.
+# Only /{service}/api routes are public; /{service}/rpc calls stay internal.
 http:
   routers:
-    # Registration and login: no identity yet.
+    # Registration and login do not require a signed identity.
     iam:
       rule: Method(`POST`) && (Path(`/iam/api/v1/register`) || Path(`/iam/api/v1/login`))
       middlewares: [strip-iam]
@@ -544,7 +542,14 @@ http:
 }
 ```
 
-`id` ne change pas d'un envoi à l'autre : c'est lui qui permet de ne traiter l'événement qu'une fois.
+L'identifiant `id` reste le même quand le publisher réessaie l'envoi de cet événement. Le consumer,
+qui reçoit les événements et lance les fonctions de traitement, utilise cet identifiant pour
+reconnaître une nouvelle livraison et retrouver les traitements déjà enregistrés.
+
+`headers` porte `traceparent` et `tracestate` (format W3C Trace Context) quand le service qui annonce
+trace. Avec l'intercepteur `PropagateContext`, il porte aussi une clé `context.<nom>` par valeur du
+contexte, dont la valeur est un texte JSON : `"context.locale": "\"fr\""`. Un programme écrit dans un
+autre langage décode ce texte pour lire la valeur, et l'encode en JSON pour en envoyer une.
 
 ## Le flux Redis
 
@@ -583,8 +588,9 @@ copiées. Une suppression s'annonce avec un `deleted_at` parmi les attributs.
 
 ## Les réponses gardées
 
-Elles sont dans le Redis commun, en JSON, sous la clé choisie par le client précédée de
-`RPC_CACHE_PREFIX`. Un programme qui modifie la donnée les efface :
+Les réponses conservées sont stockées dans le Redis commun, en JSON. La fonction qui envoie l'appel
+choisit une clé ; le paquet ajoute la valeur de `RPC_CACHE_PREFIX` au début de cette clé. Une action
+qui modifie la donnée efface la réponse correspondante pour forcer une nouvelle lecture :
 
 ```
 GET iam:user:42   →   {"id":42,"name":"Ada"}

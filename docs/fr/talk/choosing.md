@@ -3,8 +3,8 @@
 À la fin de cette page, vous savez laquelle des trois voies utiliser quand un service a besoin d'un
 autre, et ce que chacune vous coûte.
 
-Un service n'accède jamais au code, aux tables ni à la base d'un autre. Il a trois voies, et c'est ce
-dont il a besoin qui décide.
+Les applications de l'exemple gardent leurs propres bases. Pour obtenir les permissions d'Ada,
+annoncer son inscription ou lire son adresse, le paquet propose trois moyens :
 
 ```
 la réponse maintenant, pour continuer                  ──►  un appel
@@ -15,10 +15,13 @@ lire les lignes d'un autre à côté des siennes          ──►  une copie
 ## Un appel
 
 Utilisez-le pour lire un enregistrement ou vérifier une valeur quand votre code ne peut pas continuer
-sans la réponse. `analytics` demande à `iam` qui est derrière une demande avant de répondre.
+sans la réponse. Pour autoriser la lecture des statistiques, la politique d'`analytics` demande à
+`iam` les permissions d'Ada.
 
-- La réponse est à jour, ou gardée jusqu'à ce que le propriétaire l'oublie.
-- Si `iam` est arrêté et que rien n'est gardé, la demande échoue.
+- Sans réponse conservée, l'appel lit les permissions chez `iam`. Avec une réponse conservée, les
+  appels suivants réutilisent cette liste jusqu'à son expiration ou son effacement lors d'un changement
+  de rôles.
+- Si `iam` est arrêté et qu'aucune réponse n'est conservée, la demande de permissions échoue.
 - L'appel ne fait pas partie de votre transaction : si votre code échoue ensuite, ce que l'autre
   service a fait reste fait.
 
@@ -26,24 +29,28 @@ sans la réponse. `analytics` demande à `iam` qui est derrière une demande ava
 
 ## Un événement
 
-Utilisez-le quand vous n'attendez aucun résultat et n'avez pas à savoir qui réagit. `iam` annonce
-qu'un utilisateur s'est inscrit ; `notifications` lui écrit et `analytics` en garde une ligne.
+Utilisez un événement quand votre action n'attend pas le résultat des traitements déclenchés ailleurs.
+L'action d'inscription d'`iam` annonce `UserRegistered`. La fonction `send_welcome` de `notifications`
+prépare le mail de bienvenue.
 
-- L'annonceur continue sans attendre. Ajouter un service qui réagit ne le change pas.
-- La réaction arrive après, parfois bien après si le service qui écoute est arrêté. Elle n'est pas
-  perdue pour autant.
-- Un échec chez celui qui écoute ne remonte pas à l'annonceur.
+- L'action d'inscription n'attend pas `send_welcome`. Ajouter une application qui
+  traite `UserRegistered` ne change pas cette action.
+- Le traitement peut avoir lieu après le redémarrage du consommateur. Avec Redis Streams, chaque
+  application reprend les événements conservés dans le flux à sa propre position de lecture.
+- Un échec de `send_welcome` n'annule pas l'inscription déjà validée chez `iam`.
 
 [Publier et traiter des événements](/fr/talk/events).
 
 ## Une copie
 
-Utilisez-la pour lister, filtrer, trier ou joindre sur les données d'un autre. `notifications` écrit
-à des utilisateurs : il garde leur nom et leur adresse chez lui.
+Utilisez une copie pour lister, filtrer, trier ou joindre les données d'une autre application avec vos
+tables. Pour préparer le mail de bienvenue, `send_welcome` lit le nom et l'adresse d'Ada dans la copie
+locale des utilisateurs de `notifications`.
 
 - La lecture est une requête locale, qui fonctionne même quand le propriétaire est arrêté.
 - La copie a un temps de retard : celui que met l'annonce à être traitée.
-- Seul le propriétaire écrit les données.
+- Les modifications des utilisateurs passent par `iam`. Le paquet applique ensuite les annonces
+  d'`iam` à la copie locale de `notifications`.
 
 [Garder une copie](/fr/talk/copies).
 

@@ -3,14 +3,22 @@
 À la fin de cette page, vous savez quoi implémenter pour faire passer les appels ou les événements
 par un autre moyen que ceux fournis, et ce que votre pilote doit garantir.
 
-Les appels et les événements passent chacun par une interface. Un pilote est une bibliothèque qui
-l'implémente et l'enregistre sous un nom ; la configuration choisit ce nom. Le code des services ne
-change pas.
+Pour remplacer HTTP par NATS, votre bibliothèque doit savoir envoyer une demande de permissions à
+`iam` et rapporter la réponse à l'appelant. Pour remplacer Redis Streams, votre bibliothèque doit
+savoir publier les événements et les livrer séparément à `notifications` et à `analytics`.
+Ces bibliothèques sont des pilotes de transport : chaque pilote implémente l'interface d'appels ou
+d'événements décrite ci-dessous, puis associe cette implémentation à un nom que la configuration
+peut sélectionner.
+
+Le transport des événements ne choisit pas quand publier ni comment traiter un échec : ces décisions
+appartiennent respectivement au publisher, le composant chargé de l'envoi, et au consumer, le
+composant chargé de la réception et de l'exécution des traitements. Un transport NATS peut ainsi
+réutiliser l'envoi avec stockage `outbox` sans réécrire la reprise des publications interrompues.
 
 ## Les événements
 
 ```rust
-// s'écrit en JSON tel que le décrit « Autres langages »
+// Serialized as JSON using the documented wire format.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Envelope {
     pub id: String,
@@ -18,32 +26,32 @@ pub struct Envelope {
     pub name: String,
     pub payload: serde_json::Value,
     pub headers: std::collections::BTreeMap<String, String>,
-    // écrite en UTC avec six chiffres après la seconde : 2026-12-02T09:14:03.512000Z
+    // UTC timestamp with six fractional digits: 2026-12-02T09:14:03.512000Z.
     pub emitted_at: laravel::time::Timestamp,
     pub recipients: Vec<String>,
     pub stream: String,
     pub version: u32,
 }
 
-// ce qu'un envoi a donné : la place de chaque événement envoyé, dans l'ordre, puis l'erreur qui l'a arrêté
+// One position per successful send, followed by the error that stopped publication.
 #[derive(Default)]
 pub struct Published {
     pub positions: Vec<Option<String>>,
     pub error: Option<laravel::Error>,
 }
 
-// un événement tiré, que ce processus tient jusqu'à le confirmer ou le rendre
+// A delivered event held by this process until acknowledged or released.
 pub struct Pulled {
     pub stream: String,
-    // la place que le serveur lui a donnée (Redis : l'identifiant d'entrée)
+    // Position assigned by the broker; the entry ID for Redis.
     pub position: String,
-    // vide si le serveur l'a perdu pendant qu'il était tenu
+    // Absent if the broker removed the event while it was reserved.
     pub envelope: Option<Envelope>,
-    // rempli quand stream:retry-failures l'a renvoyé : seul ce handler repart
+    // Set for a failed-handler retry; only that handler runs again.
     pub retry: Option<Failure>,
 }
 
-// encore à ce processus, ou repris par un autre après le délai de reprise
+// Still held by this process, or taken over after the reservation expired.
 pub enum Hold {
     Held,
     Lost,
@@ -58,7 +66,9 @@ pub trait StreamTransport: Send + Sync + 'static {
 }
 ```
 
-Le transport ne décide rien : le consumer (`direct`, ou `inbox`) l'appelle, jamais l'inverse.
+Le consumer appelle le transport pour lire les événements, renouveler leur réservation et confirmer
+leur réception. Le consumer choisit quand lancer `send_welcome` et comment réagir à un échec. Le
+transport applique les opérations demandées avec les moyens de son serveur, Redis ou un autre système :
 
 ```
 consumer direct            handler send_welcome        votre transport
@@ -71,11 +81,43 @@ consumer direct            handler send_welcome        votre transport
 
 | Méthode | Ce qu'elle doit faire |
 |---|---|
-| `publish` | écrire en JSON, sans les transformer, les enveloppes d'un même flux, dans l'ordre, et s'arrêter au premier refus, pour qu'aucun événement ne passe devant un refusé ; rendre la place que le serveur a donnée à chaque envoyé, s'il en donne une, et l'erreur du refus. Le flux est celui de l'enveloppe (`stream`) |
-| `pull` | rendre les prochains événements du flux `reader.stream()` pour ce processus, et ceux que `retry_failure` a renvoyés au service ; d'abord ce que ce processus tient déjà, puis ce qu'un processus mort a laissé depuis `reader.takeover_time()`, puis les nouveaux, au plus `reader.pull_size()`. Sans événement, attendre au plus `reader.wait_time()` puis rendre une liste vide |
+| `publish` | envoyer les enveloppes d'un flux dans l'ordre, jusqu'au premier refus |
+| `pull` | fournir le prochain lot d'événements réservés à ce processus |
 | `renew` | redire au serveur que ce processus tient encore ces événements ; `Lost` pour un événement qu'un autre a repris, sans jamais le lui reprendre |
 | `acknowledge` | confirmer : l'événement ne revient plus ; `Lost` s'il n'était plus à ce processus, sans rien confirmer |
 | `release` | rendre : l'événement revient au prochain `pull` |
+
+`publish` envoie chaque enveloppe complète en JSON, avec son contenu et ses en-têtes, dans le flux
+indiqué par son champ `stream`. L'envoi s'arrête au premier échec : l'événement d'inscription d'Ada
+ne doit pas dépasser l'événement qui met à jour la copie d'Ada si cette mise à jour n'a pas été envoyée.
+
+Votre méthode `publish` renvoie un résultat `Published`. La liste `positions` de ce résultat indique
+les événements envoyés avec succès, dans le même ordre que le lot reçu. Une position est
+l'identifiant attribué à un événement dans le flux par le serveur de messages.
+
+Pour chaque événement envoyé, votre transport ajoute à `positions` l'identifiant retourné par le
+serveur. Si le serveur ne retourne aucun identifiant, votre transport ajoute `None` : cet élément
+compte quand même comme un envoi réussi. Au premier échec, votre transport renseigne `error` et
+arrête l'envoi du lot.
+
+Le publisher `outbox` compte les éléments de `positions` pour retirer de sa base les publications
+envoyées. Cette liste doit donc contenir exactement un élément par envoi réussi, même quand le
+serveur n'attribue pas d'identifiant.
+
+Le consumer appelle `pull` pour obtenir les événements à traiter. Le paramètre `reader` indique
+l'application destinataire, le processus qui lit et le flux demandé. Votre méthode doit réserver
+les événements rendus à ce processus : un autre processus de la même application ne doit pas traiter
+ces événements pendant cette réservation.
+
+La lecture doit reprendre les événements non confirmés avant de livrer les nouveaux : d'abord ceux
+déjà réservés à ce processus, puis ceux laissés par un processus dont la réservation a expiré.
+Le délai `reader.takeover_time()` détermine quand cette reprise devient possible. La méthode doit
+aussi fournir les événements remis en attente par `retry_failure` pour cette application ; leur
+champ `retry` indique la fonction à relancer, sans rejouer les autres fonctions de traitement.
+
+Le nombre d'événements rendus doit respecter `reader.pull_size()`. Quand aucun événement n'est
+disponible, attendez au plus `reader.wait_time()` avant de rendre un lot vide : le consumer peut
+alors vérifier sa demande d'arrêt avant de redemander des événements.
 
 Chaque processus lit sous `reader.name()`, et chaque service garde sa propre position sous
 `reader.service()`. Une attente du pilote passe par `reader.pause(durée)`, qui s'arrête dès que
@@ -86,23 +128,26 @@ Le pilote se déclare par `laravel_archipelago::stream_transport!`, dans sa bibl
 le choisit avec `EVENT_STREAM_TRANSPORT_DRIVER=nom`, ou pour un flux, par `Stream::driver("nom")`.
 [La fin de cette page](#ou-le-paquet-range-les-pilotes) montre comment le paquet le retrouve.
 
-La conduite après un échec ne demande rien au pilote : le consumer retente le handler, puis, selon sa
-règle, attend, abandonne, ou demande au transport de garder l'échec.
+Après un échec de `send_welcome`, le consumer décide des nouveaux essais et de la conduite à suivre :
+attendre, abandonner ou conserver l'échec pour une relance. Avec la réception `direct`, le transport
+doit fournir les opérations de stockage et de relance demandées par le consumer.
 
 ### Les garanties à tenir
 
 Le paquet ne peut pas les vérifier : c'est à votre pilote de les tenir, ou de dire lesquelles il ne
 tient pas.
 
-- **Un événement n'est retiré du flux qu'une fois traité ; s'il échoue, il revient.** Il peut donc
-  arriver qu'il soit traité deux fois. Sans cela, « Ada est inscrite » échoue chez `notifications`
-  puis disparaît, et Ada ne reçoit jamais son mail de bienvenue.
+- **Une livraison non confirmée peut être reprise.** Le transport conserve l'événement jusqu'à
+  la confirmation du consumer. Un processus arrêté avant cette confirmation ne doit pas faire
+  disparaître l'événement. Avec `inbox`, le consumer confirme après avoir conservé les traitements
+  en base ; la confirmation ne signifie donc pas que toutes les fonctions ont déjà réussi.
 - **Les événements d'un flux arrivent dans l'ordre où ils ont été annoncés.** Sans cela, « Ada est
   inscrite » peut passer avant « la copie d'Ada change » : la copie est encore vide, et le mail ne
   part pas.
 - **Chaque service lit tous les événements du flux, à son rythme, sans en prendre aux autres
-  services.** Sans cela, `notifications` et `analytics` se partagent les événements : le mail part,
-  mais l'inscription n'arrive pas chez `analytics`, ou l'inverse.
+  services.** Une annonce de modification d'utilisateur doit pouvoir mettre à jour les copies de
+  `notifications` et d'`analytics`. La lecture de cette annonce par l'une des applications ne doit
+  pas retirer l'annonce à l'autre.
 - **Ce que le paquet ajoute à un événement arrive sans changement.** Le paquet y met notamment de
   quoi suivre une demande d'un service à l'autre. Sans cela, votre outil de suivi montre
   l'inscription d'Ada chez `iam`, mais pas ce qu'elle a déclenché chez `notifications` et
@@ -128,7 +173,7 @@ pub struct StreamStatus {
     pub oldest_tries: Option<u64>,
 }
 
-// gardé par le transport jusqu'à sa relance ou son oubli
+// Stored by the transport until retried or forgotten.
 pub struct Failure {
     pub envelope: Envelope,
     pub handler_name: String,
@@ -138,7 +183,7 @@ pub struct Failure {
     pub last_failed_at: laravel::time::Timestamp,
 }
 
-// dans StreamTransport
+// Methods on StreamTransport.
 async fn leave(&self, reader: &Reader) -> laravel::Result<()>;
 fn keeps_a_single_reader(&self) -> bool;
 async fn skip_oldest(&self, service: &str, stream: &str) -> laravel::Result<Option<Envelope>>;
@@ -165,10 +210,25 @@ async fn record_handled(&self, service: &str, envelope: &Envelope, handler: &str
 | `read` | `stream:replay`, `stream:export` | la commande échoue |
 | `trim` | `stream:trim`, `stream:export --trim` | la commande échoue |
 
-`record_failure` garde l'échec tel quel, ou, si le même handler a déjà échoué sur le même événement,
-ajoute un à l'échec gardé. `retry_failure` retire l'échec et fait revenir son événement au prochain
-`pull` du service, avec `retry` rempli ; il répond `false` si l'échec n'était plus là, pour que deux
-relances simultanées ne le renvoient qu'une fois. `record_handled` garde la réussite pendant `ttl`.
+Avec la réception `direct`, le consumer est le composant qui exécute les fonctions de traitement.
+Quand une fonction épuise ses essais avec la règle `defer`, le consumer construit un `Failure` :
+l'événement complet, le nom de la fonction, l'erreur, le compteur d'échecs et les dates.
+Le consumer appelle alors votre méthode `record_failure` pour conserver ces données avant de
+confirmer la réception de l'événement. Votre transport n'a pas à détecter l'erreur de traitement.
+
+Votre méthode `record_failure` doit distinguer les échecs par service, événement et fonction.
+Si le même traitement échoue de nouveau, la méthode augmente le compteur et met à jour l'erreur.
+Le transport Redis écrit ces données dans Redis ; un autre pilote doit fournir le stockage
+correspondant pour permettre `defer` avec la réception `direct`.
+
+La commande `stream:retry-failures` appelle le consumer, qui appelle votre méthode `retry_failure`.
+Cette méthode retire l'échec conservé et prépare sa lecture par `pull`, avec le champ `retry`
+contenant le `Failure`. Le consumer retrouve ainsi la fonction à réexécuter, sans lancer les autres
+fonctions associées à l'événement. Si l'échec a déjà été relancé ou supprimé, `retry_failure` répond
+`false` ; deux commandes simultanées ne doivent pas préparer deux relances du même échec.
+
+Votre méthode `record_handled` conserve la réussite d'une fonction pendant la durée `ttl`, fournie
+par le consumer pour la protection `handle_once` contre les doubles traitements.
 
 `read` avec `range.acknowledged` et `trim` s'arrêtent tous deux avant le premier événement qu'un des
 services qui lisent le flux n'a pas confirmé ; `range.until` et `until` ne font que les arrêter plus tôt.
@@ -183,13 +243,9 @@ vrai : le pilote Redis prend une clé de verrou, un pilote RabbitMQ prendrait l'
 Consumer » du serveur. En prenant la main, il reprend ce que le service avait en cours avant de lire
 les nouveaux événements.
 
-Le `Reader` porte aussi les réglages de lecture communs à tous les pilotes, que chacun applique avec
-les moyens de son serveur : `reader.wait_time()` (attente d'un nouvel événement),
-`reader.pull_size()` (événements pris à chaque `pull`), `reader.takeover_time()` (délai avant de
-reprendre ce qu'un processus arrêté tenait) et `reader.heartbeat_time()` (intervalle entre deux
-signes de vie d'un processus, toujours plus court que le délai de reprise).
-
-`stream:trim`, `stream:export` et `stream:replay` ajoutent chacune la leur, de la même façon.
+Le consumer appelle `renew` toutes les `reader.heartbeat_time()` pendant le traitement : cet
+intervalle entre deux prolongations doit être plus court que `reader.takeover_time()`, pour éviter
+qu'un autre processus reprenne un événement encore en cours de traitement.
 
 ## Les appels
 
@@ -208,16 +264,36 @@ pub trait RpcTransport: Send + Sync + 'static {
 }
 ```
 
-Il se déclare par `laravel_archipelago::rpc_transport!`, dans sa bibliothèque, et les appels
-l'utilisent avec `RPC_DRIVER=nom`. Le paquet ne lui donne que le nom du service appelé : trouver où le
-joindre est son affaire. Le pilote HTTP lit l'adresse que le service a déclarée par
-`RpcHttp::service("iam", …)` ; un pilote NATS en déduit un sujet.
+Un transport d'appels a deux côtés : l'envoi chez l'appelant et la réception chez `iam`. Pour une
+demande `Grants`, qui demande les permissions d'un utilisateur, le trajet est le suivant :
 
-Il doit aussi fournir le côté appelé : il reconstruit le même `Call`, en-têtes compris, et le passe à
-`laravel_archipelago::rpc::answer(call)`, qui vérifie le message, exécute la fonction `#[answers]` et
-rend sa réponse comme `invoke` : `laravel::Result<Option<serde_json::Value>>`.
-C'est au pilote d'authentifier l'appelant avant cela. Écrire son nom dans une configuration ne suffit
-donc pas à joindre un service : chaque service appelé doit avoir ce côté en marche.
+```text
+appelant                  transport choisi           réception chez iam
+   |-- rpc::send(Grants) ---->|                              |
+   |                         |-- demande pour iam --------->|
+   |                         |                              |-- rpc::answer(call)
+   |                         |                              |   lance la fonction de réponse
+   |                         |<-- réponse JSON -------------|
+   |<-- permissions ---------|                              |
+```
+
+Le paquet prépare un `Call`, la demande complète avec le destinataire, le nom du message, sa version,
+son contenu et ses en-têtes. Votre méthode `invoke` doit acheminer cette demande et attendre la
+réponse. Avec HTTP, la configuration `RpcHttp::service` associe `iam` à une adresse de serveur.
+Dans l'exemple NATS ci-dessous, `invoke` envoie la demande sur le sujet `iam.rpc.1.grants` ; un sujet
+est le nom auquel NATS adresse les messages.
+
+Chez `iam`, votre bibliothèque doit fournir le code qui écoute les demandes, authentifie l'appelant
+et retrouve le `Call` transmis. La fonction du cœur `rpc::answer(call)` choisit alors la fonction
+annotée `#[answers]`, chargée de répondre au message. Votre code de réception renvoie le résultat à
+`invoke`, qui rend la réponse JSON à l'appelant. Dans l'exemple NATS, la commande `nats:listen`
+assure cette réception ; sélectionner NATS chez l'appelant ne lance pas cette commande chez `iam`.
+
+Pour rendre votre transport sélectionnable, appelez la macro `laravel_archipelago::rpc_transport!`
+dans votre bibliothèque. La macro associe un nom, par exemple `nats`, à la fonction qui construit
+votre transport et au contrôle qui vérifie que sa bibliothèque a été activée dans l'application.
+Le réglage `RPC_DRIVER=nats` demande ensuite au cœur d'utiliser cette implémentation pour les appels.
+La section [d'enregistrement des pilotes](#ou-le-paquet-range-les-pilotes) détaille les trois arguments.
 
 Les en-têtes d'un appel, comme ceux d'une enveloppe, doivent arriver tels quels : le paquet y met la
 trace de la demande, que le service appelé reprend.
@@ -230,8 +306,8 @@ vide). Un autre stockage, comme S3, est un disque de Laravel Rust de plus (`file
 
 ## Un exemple complet : NATS
 
-[NATS](https://docs.nats.io/) est un serveur de messages que tous les services joignent, comme ils
-joignent Redis. L'exemple tient en deux bibliothèques, une par famille comme celles du paquet :
+[NATS](https://docs.nats.io/) est un serveur de messages, comme Redis. L'exemple suivant montre deux
+bibliothèques à écrire pour relier les applications à NATS :
 `laravel-archipelago-stream-transport-nats` fait passer les événements par JetStream, la partie de
 NATS qui garde les messages ; `laravel-archipelago-rpc-nats` fait passer les appels par la
 demande-réponse de NATS. Un service prend l'une, l'autre ou les deux : `notifications` peut lire ses
@@ -245,7 +321,7 @@ iam émet « Ada inscrite »
 notifications lit avec son consommateur durable « notifications »  ─► sa propre position
 analytics     lit avec son consommateur durable « analytics »      ─► sa propre position
   ├─ traité ─► confirmé
-  └─ échec  ─► refusé, renvoyé 5 s plus tard ; un seul message en cours : l'ordre tient
+  └─ rendu  ─► demande de remise en attente ; un seul message non confirmé à la fois
 
 analytics appelle iam : Grants { user_id: 42 }
   ─► demande NATS sur le sujet iam.rpc.1.grants ─► iam écoute ce sujet et répond
@@ -291,8 +367,8 @@ impl ServiceProvider for NatsStreamServiceProvider {
     }
 }
 
-// EVENT_STREAM_TRANSPORT_DRIVER=nats le choisit, chez un service qui a enregistré ce fournisseur :
-// c'est lui qui pose la section NatsStream
+// EVENT_STREAM_TRANSPORT_DRIVER=nats selects this driver when its provider is registered.
+// The provider registers the NatsStream configuration section.
 laravel_archipelago::stream_transport! {
     name: "nats",
     enabled: |config: &Config| config.get::<NatsStream>().is_some(),
@@ -312,7 +388,7 @@ use laravel::config::Section;
 pub struct NatsStream {
     #[env("EVENT_STREAM_TRANSPORT_NATS_URL", default = "nats://127.0.0.1:4222")]
     pub url: String,
-    // le flux JetStream qui garde les événements
+    // The JetStream stream that stores events.
     #[env("EVENT_STREAM_TRANSPORT_NATS_STREAM", default = "ARCHIPELAGO")]
     pub stream: String,
     #[env("EVENT_STREAM_TRANSPORT_NATS_SUBJECT", default = "archipelago.events")]
@@ -320,11 +396,28 @@ pub struct NatsStream {
 }
 ```
 
-Chaque service garde sa position dans un consommateur durable qui porte son nom.
-Un seul message est en cours à la fois (`max_ack_pending: 1`) : un message rendu revient avant les
-suivants, et l'ordre du flux tient. NATS confirme un message par le message lui-même : le pilote garde
-ceux qu'il a tirés jusqu'à leur confirmation. Il ne garde ni échecs ni réussites : avec lui, `defer`
-et `handle_once` demandent le consumer `inbox`.
+`notifications` et `analytics` doivent recevoir chacune l'annonce qui met à jour leur copie d'Ada. Le transport
+crée donc chez NATS une lecture mémorisée par nom d'application, appelée *consommateur durable* :
+les confirmations de `notifications` ne font pas avancer la lecture d'`analytics`, et un redémarrage
+retrouve la lecture déjà créée.
+
+Dans le code ci-dessous, `max_ack_pending` est la limite NATS du nombre d'événements livrés sans
+confirmation. La valeur fixée à un empêche NATS de livrer l'événement suivant avant la confirmation
+du précédent. Cette limite porte sur la livraison ; avec `inbox`, la confirmation intervient après
+le stockage en base, avant l'exécution des fonctions de traitement.
+
+Le code garde chaque `Message`, l'objet livré par la bibliothèque NATS, jusqu'à la confirmation ou
+la remise en attente. Quand le consumer Archipelago demande de prolonger la réservation pendant
+`send_welcome`, le transport doit retrouver cet objet pour envoyer la prolongation à NATS.
+La [documentation NATS](https://docs.nats.io/learn/jetstream/pull-consumers) décrit cette lecture
+par demandes successives de messages.
+
+Cette confirmation concerne la livraison de l'événement, pas la réussite de chaque fonction de
+traitement. Avec le consumer `inbox`, Archipelago conserve dans la base de `notifications` une ligne
+par événement et par fonction ; une erreur de `send_welcome` peut alors être relancée sans demander
+à NATS de gérer les échecs des fonctions. Le transport ci-dessous fournit l'envoi, la lecture,
+la prolongation, la confirmation et la remise en attente ; le stockage des traitements appartient
+au consumer `inbox`.
 
 | Opération | Chez NATS JetStream |
 |---|---|
@@ -348,7 +441,7 @@ pub struct NatsStreamTransport {
     jetstream: jetstream::Context,
     stream: String,
     subject: String,
-    // ce que les processus de l'application tiennent, par numéro dans le flux
+    // Messages held by this application, indexed by stream sequence.
     held: Mutex<HashMap<String, Message>>,
 }
 
@@ -383,7 +476,7 @@ impl NatsStreamTransport {
             .payload(serde_json::to_vec(envelope)?.into())
             .message_id(envelope.id.clone());
 
-        // le second await attend que JetStream ait gardé le message ; il rend son numéro dans le flux
+        // The second await confirms storage and returns the stream sequence.
         let ack = self.jetstream.send_publish(self.subject.clone(), message).await?.await?;
 
         Ok(Some(ack.sequence.to_string()))
@@ -391,7 +484,7 @@ impl NatsStreamTransport {
 }
 
 impl StreamTransport for NatsStreamTransport {
-    // un par un, dans l'ordre : le premier refus arrête l'envoi
+    // Send in order and stop at the first failure.
     async fn publish(&self, envelopes: &[Envelope]) -> Published {
         let mut published = Published::default();
         for envelope in envelopes {
@@ -415,7 +508,7 @@ impl StreamTransport for NatsStreamTransport {
                 pull::Config {
                     durable_name: Some(reader.service().to_owned()),
                     ack_policy: AckPolicy::Explicit,
-                    // un message non confirmé revient à un autre processus après le délai de reprise
+                    // An unacknowledged message becomes available after the takeover delay.
                     ack_wait: reader.takeover_time(),
                     max_ack_pending: 1,
                     ..Default::default()
@@ -423,7 +516,7 @@ impl StreamTransport for NatsStreamTransport {
             )
             .await?;
 
-        // attend au plus EVENT_STREAM_CONSUMER_WAIT_TIME un message
+        // Wait up to EVENT_STREAM_CONSUMER_WAIT_TIME for a message.
         let mut batch = durable
             .fetch()
             .max_messages(1)
@@ -526,13 +619,13 @@ impl ServiceProvider for RpcNatsServiceProvider {
     }
 
     fn register(&self, app: &mut Registrar) {
-        // la commande nats:listen
+        // Register the nats:listen command.
         app.discover(env!("CARGO_CRATE_NAME"));
     }
 }
 
-// RPC_DRIVER=nats le choisit, chez un service qui a enregistré ce fournisseur : c'est lui qui pose la
-// section RpcNats
+// RPC_DRIVER=nats selects this driver when its provider registers
+// the RpcNats configuration section.
 laravel_archipelago::rpc_transport! {
     name: "nats",
     enabled: |config: &Config| config.get::<RpcNats>().is_some(),
@@ -558,7 +651,7 @@ use laravel_archipelago::rpc::{self, Call, RpcTransport};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-// la réponse sur le fil : la réponse d'iam, ou son refus
+// Wire reply: iam's answer or an error.
 #[derive(Serialize, Deserialize)]
 enum Reply {
     Answer(Option<Value>),
@@ -598,10 +691,10 @@ impl RpcTransport for NatsTransport {
     }
 }
 
-// le côté appelé, lancé par ./iam nats:listen
+// Receiver started with ./iam nats:listen.
 pub async fn listen(url: &str, service: &str) -> laravel::Result<()> {
     let client = async_nats::connect(url).await?;
-    // plusieurs processus d'iam se partagent les demandes : chacune va à un seul
+    // Each request goes to one of iam's listening processes.
     let mut requests = client
         .queue_subscribe(format!("{service}.rpc.>"), service.to_owned())
         .await?;
@@ -611,7 +704,7 @@ pub async fn listen(url: &str, service: &str) -> laravel::Result<()> {
             continue;
         };
 
-        // une demande refusée répond un refus, elle n'arrête pas l'écoute
+        // Reply with an error without stopping the listener.
         let answer = match serde_json::from_slice::<Call>(&request.payload) {
             Ok(call) => match rpc::answer(call).await {
                 Ok(answer) => Reply::Answer(answer),
@@ -635,7 +728,7 @@ use laravel_archipelago::Archipelago;
 
 use crate::{RpcNats, listen};
 
-/// Répondre aux appels reçus par NATS.
+/// Answer calls received through NATS.
 #[command("nats:listen")]
 pub async fn nats_listen(
     console: &mut Console,
@@ -653,7 +746,7 @@ pub async fn nats_listen(
 `iam` prend les deux bibliothèques :
 
 ```rust
-// services/iam/src/app.rs, avec NATS à la place d'HTTP et de Redis
+// services/iam/src/app.rs, using NATS instead of HTTP and Redis
 use common::foundation::FoundationServiceProvider;
 use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
@@ -683,9 +776,12 @@ Comment ces deux pilotes tiennent chaque garantie :
 
 - **Chaque service lit tous les événements.** NATS garde pour chaque service, sous son nom, l'endroit
   où il en est de sa lecture.
-- **Un événement échoué revient.** Un message que le service n'a pas déclaré traité lui est renvoyé.
-- **L'ordre tient.** NATS ne remet au service qu'un message à la fois, et attend qu'il soit déclaré
-  traité avant d'envoyer le suivant.
+- **Une livraison non confirmée revient.** NATS redonne un événement dont la livraison n'a pas été
+  confirmée. Avec `inbox`, Archipelago confirme après stockage en base ; la relance d'une fonction
+  échouée utilise ensuite ce stockage.
+- **Les livraisons avancent une à une.** La limite `max_ack_pending` de l'exemple bloque la livraison
+  suivante jusqu'à la confirmation de la précédente. Avec `inbox`, cette confirmation ne signifie
+  pas que toutes les fonctions de traitement ont réussi.
 - **Ce que le paquet ajoute arrive sans changement.** L'événement et l'appel voyagent entiers, en
   JSON.
 
@@ -723,10 +819,10 @@ Un publisher décide comment un événement émis quitte le service. Il se décl
 
 ```rust
 pub trait Publisher: Send + Sync + 'static {
-    // appelé par emit(), dans la transaction de l'appelant s'il y en a une
+    // Called by emit(), inside the caller's transaction when present.
     async fn emit(&self, envelope: Envelope) -> laravel::Result<()>;
 
-    // pour stream:monitor : les événements émis pas encore envoyés ; None s'il n'en garde pas
+    // For stream:monitor: pending publications, or None when not tracked.
     async fn waiting(&self) -> laravel::Result<Option<u64>> { Ok(None) }
 }
 ```
@@ -751,11 +847,11 @@ garde `stream:consume` et le nom des commandes des échecs, et les transmet au c
 
 ```rust
 pub trait Consumer: Send + Sync + 'static {
-    // stream:consume : tire, traite et confirme jusqu'à l'arrêt
+    // stream:consume: receive, handle and acknowledge until shutdown.
     async fn consume(&self, reader: &Reader) -> laravel::Result<()>;
-    // stream:list-failures, les plus récents d'abord
+    // stream:list-failures, newest first.
     async fn failed(&self, stream: &str) -> laravel::Result<Vec<Failure>>;
-    // stream:retry-failures : chaque échec revient pour son handler seulement ; false s'il n'était plus là
+    // stream:retry-failures: retry only the failed handler; false if already removed.
     async fn retry(&self, failures: &[Failure]) -> laravel::Result<Vec<bool>>;
     // stream:forget-failure et stream:flush-failures
     async fn forget(&self, failures: &[Failure]) -> laravel::Result<u64>;
@@ -776,7 +872,7 @@ Un consumer lance les handlers du service par le module `laravel_archipelago::st
 | `handling::handler(&enveloppe, nom)` | un handler par son nom, pour une relance |
 | `handling::transport(flux)` | le transport du flux |
 | `handling::receiving(&enveloppe, &travail)` | le travail, entouré des intercepteurs de réception |
-| `handler.name()` | son nom, par exemple `analytics::handlers::record_signup` |
+| `handler.name()` | son nom, par exemple `notifications::handlers::send_welcome` |
 | `handler.options(&enveloppe)` | ses `HandlerOptions` : les siennes, puis celles du flux, puis celles du service |
 | `handler.run(&enveloppe)` | un essai, entouré des intercepteurs du service puis des siens |
 

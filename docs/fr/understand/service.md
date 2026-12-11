@@ -3,13 +3,14 @@
 À la fin de cette page, `analytics` charge le paquet, sait joindre `iam` et partage le flux avec les
 autres services.
 
-Un service reste une application Laravel Rust ordinaire. Vous y ajoutez le paquet et ses transports,
-un nom, l'adresse de ceux qu'il appelle et un Redis commun.
+Dans cet exemple, `analytics` reste une application Laravel Rust ordinaire. Ajoutez le paquet, les
+transports HTTP et Redis et l'envoi avec stockage. Configurez ensuite le nom `analytics`, l'adresse
+d'`iam` et le Redis partagé pour les événements et les réponses conservées.
 
 ## Les dépendances
 
 ```toml
-# services/analytics/Cargo.toml, sous [dependencies]
+# services/analytics/Cargo.toml, under [dependencies]
 laravel-archipelago = { version = "0.2", features = ["database"] }
 laravel-archipelago-rpc-http = "0.2"
 laravel-archipelago-stream-transport-redis = "0.2"
@@ -24,10 +25,12 @@ utilisateurs dans la base d'`analytics`. L'outbox active aussi cette option pour
 passerelle qui ne fait que des appels HTTP à `iam` utilise le cœur et `rpc-http` sans cette option ni
 moteur de base de données Laravel Rust.
 
-Le paquet, ses transports et le code commun s'activent par leurs fournisseurs :
+Un fournisseur active une bibliothèque dans l'application : ses réglages, ses commandes et les
+composants nécessaires à son fonctionnement. `analytics` enregistre les fournisseurs du paquet, des
+transports et du code commun :
 
 ```rust
-// services/analytics/src/app.rs, les fournisseurs
+// services/analytics/src/app.rs, providers
 use common::foundation::FoundationServiceProvider;
 use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
@@ -51,22 +54,24 @@ pub fn configure() -> ApplicationBuilder {
 }
 ```
 
-`FoundationServiceProvider` vient de [`common`](/fr/talk/common#ce-que-foundation-ajoute) : il ajoute
-à chaque service ce que tous partagent.
+`FoundationServiceProvider`, défini dans [`common`](/fr/talk/common#ce-que-foundation-ajoute), active
+les réglages de la passerelle, la vérification d'identité et la détection de la langue du visiteur.
 
-`OutboxPublisherServiceProvider` envoie les événements émis par une outbox, le choix par défaut. Il
-apporte ses tables : `migrate` crée l'outbox, et la table des relais avec
-`EVENT_STREAM_PUBLISHER_OUTBOX_RELAY_DRIVER=database` (le défaut). Le service n'écrit aucune migration
-pour elles.
+`OutboxPublisherServiceProvider` active l'envoi avec stockage avant publication, le choix par défaut.
+Le fournisseur déclare la table des événements à envoyer et, avec
+`EVENT_STREAM_PUBLISHER_OUTBOX_RELAY_DRIVER=database`, la table qui réserve chaque flux à un processus
+de reprise. Ce réglage choisit le stockage des réservations ; `database` est sa valeur par défaut.
+La commande `migrate` crée ces tables à partir des migrations fournies par la bibliothèque.
 
 Un service qui envoie avec `EVENT_STREAM_PUBLISHER_DRIVER=direct` n'ajoute pas la bibliothèque, et
 n'a pas ces tables.
 
 ## La configuration
 
-Le fournisseur du paquet lit ses réglages dans le [`.env`](#l-environnement). Ce que le `.env` ne
-sait pas dire va dans un fichier de configuration, que `configure()` passe à `with_config`, comme le
-squelette de Laravel Rust passe ses routes à `with_routing` :
+Le fournisseur lit les valeurs simples, comme le nom de l'application et le secret partagé, dans le
+[`.env`](#l-environnement). Le fichier de configuration déclare l'adresse d'`iam` pour les appels HTTP
+et la copie des utilisateurs à conserver. `with_config(archipelago)` demande à Laravel Rust d'exécuter
+cette déclaration pendant la configuration de l'application :
 
 ```rust
 // services/analytics/src/config/archipelago.rs
@@ -76,17 +81,17 @@ use laravel_archipelago::Archipelago;
 use laravel_archipelago_rpc_http::RpcHttp;
 
 pub fn archipelago(config: &mut Config, env: &Env) {
-    // l'adresse des services qu'analytics appelle : elle appartient au pilote HTTP
+    // The HTTP driver configures the addresses analytics calls.
     config
         .section_mut::<RpcHttp>()
         .service("iam", env.require::<String>("IAM_HOST"));
-    // l'utilisateur d'une demande est lu dans cette copie
+    // The authenticated request user is read from this copy.
     config.section_mut::<Archipelago>().keep::<UserShadow>();
 }
 ```
 
 ```rust
-// services/analytics/src/config/mod.rs, avec les autres fichiers de configuration
+// services/analytics/src/config/mod.rs, alongside existing configuration files
 pub mod archipelago;
 ```
 
@@ -95,9 +100,11 @@ avoir à le joindre pour cela.
 
 ## Le Redis commun
 
-Le flux d'événements et les réponses gardées doivent être vus de tous les services. Chaque
-bibliothèque ouvre sa connexion à l'adresse que son réglage lui donne : il n'y a rien à écrire dans
-`src/config`. Les services qui partagent le même Redis écrivent la même adresse (voir « L'environnement »).
+Le transport Redis ouvre la connexion définie par `EVENT_STREAM_TRANSPORT_REDIS_URL` pour les
+événements. Le stockage des réponses ouvre celle définie par `RPC_CACHE_URL` : `analytics` peut ainsi
+réutiliser une réponse et `iam` effacer cette réponse après un changement de rôles. Dans l'exemple,
+les deux réglages désignent le même Redis partagé. Ces connexions ne demandent aucune déclaration
+supplémentaire dans `src/config`.
 
 Ne réutilisez pas cette base pour les files de jobs : leurs clés n'ont aucun préfixe d'application,
 et un service exécuterait les jobs d'un autre.
@@ -110,16 +117,20 @@ SERVICE_NAME=analytics
 SERVER_PORT=8003
 DB_CONNECTION=postgres
 DATABASE_URL=postgres://postgres@127.0.0.1/analytics
-IAM_HOST=http://127.0.0.1:8001
-# les mêmes dans tous les services ; RPC_SECRET aussi dans la passerelle
+IAM_HOST=http://127.0.0.1:9001
+# Use the same values in all services; share RPC_SECRET with the gateway too.
 RPC_SECRET=un-long-secret-partage
 GATEWAY_SECRET=un-autre-long-secret
 EVENT_STREAM_TRANSPORT_DRIVER=redis
-# le Redis commun à tous les services : le flux, puis les réponses gardées
+# Shared Redis for the event stream and cached RPC answers.
 EVENT_STREAM_TRANSPORT_REDIS_URL=redis://127.0.0.1:6379/5
 RPC_CACHE_URL=redis://127.0.0.1:6379/5
 EVENT_STREAM_CONSUMER_ON_FAILURE=defer
 ```
+
+`IAM_HOST` désigne le serveur des appels internes d'`iam`, pas son serveur web. Dans l'exemple,
+`iam` configure `RPC_HTTP_PORT=9001` et lance `./iam rpc:serve` pour répondre aux demandes de permissions.
+Le serveur web d'`iam`, sur `SERVER_PORT=8001`, reçoit les routes de connexion et d'inscription.
 
 `SERVICE_NAME` est le nom que les autres utilisent. Il apparaît dans l'adresse de ses messages
 (`/iam/rpc/1/grants`), sur les événements qu'il émet et sur sa position de lecture dans le flux :

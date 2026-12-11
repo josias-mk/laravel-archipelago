@@ -5,6 +5,11 @@ Les réglages du cœur sont ici. Chaque transport a les siens sur sa page :
 
 ## Variables
 
+Le fichier `.env` de chaque application fixe les valeurs ci-dessous. Sans valeur explicite, le paquet
+utilise la valeur indiquée dans la colonne « Défaut ». Le consumer est le composant qui reçoit les
+événements et lance les fonctions de traitement, les handlers. Le publisher prend en charge les
+événements émis et organise leur envoi au transport.
+
 Chaque nom dit à qui appartient le réglage : `RPC_`, `EVENT_STREAM_` ou `SHADOW_` (les copies), puis la partie du paquet
 (`TRANSPORT`, `CONSUMER` pour la réception, `PUBLISHER` pour l'envoi, `ARCHIVE`), puis le
 pilote quand le réglage n'existe que pour lui. Une durée finit par `_TIME` (sauf `TIMEOUT` et `TTL`),
@@ -12,41 +17,76 @@ une liste de durées par `_TIMES`, un nombre par `_COUNT`, et le nombre d'élém
 demande à la fois par le nom de l'opération suivi de `_SIZE` (`PULL_SIZE`, `READ_SIZE`, `PUSH_SIZE`,
 `ANNOUNCE_SIZE`).
 
+### Appels et réponses conservées
+
 | Variable | Défaut | Rôle |
 |---|---|---|
 | `SERVICE_NAME` | obligatoire | nom du service |
 | `RPC_DRIVER` | `http` | pilote des appels |
-| `RPC_CACHE_DRIVER` | `redis` | où vivent les réponses gardées : `redis` (le Redis commun) ou `memory` (pour les tests) |
+| `RPC_CACHE_DRIVER` | `redis` | stockage des réponses : Redis partagé ou mémoire de l'application |
 | `RPC_CACHE_URL` | vide | avec `redis` : adresse du Redis commun ; sans elle, le premier `.remember` échoue |
-| `RPC_CACHE_PREFIX` | vide | préfixe de leurs clés |
+| `RPC_CACHE_PREFIX` | vide | début des clés des réponses conservées |
 | `RPC_TIMEOUT` | 2 s | attente maximale d'une réponse |
 | `RPC_BREAKER_FAILURE_COUNT` | 5 | échecs de suite avant la mise à l'écart d'un service |
 | `RPC_BREAKER_OPEN_TIME` | 10 s | durée de la mise à l'écart |
-| `RPC_RETRY_GUARD_TIME` | 60 s | durée pendant laquelle `RetryGuard` garde l'identifiant d'un appel reçu ; avec `rpc-http`, au moins le double de `RPC_HTTP_SIGNATURE_TTL`, sinon le service ne démarre pas |
-| `EVENT_STREAM_TRANSPORT_DRIVER` | `redis` | vers quel serveur partent les événements |
+| `RPC_RETRY_GUARD_TIME` | 60 s | durée de mémorisation des identifiants par `RetryGuard` |
+
+`RetryGuard` refuse les appels dont l'identifiant a déjà été accepté. Avec le transport HTTP, la durée
+de mémorisation doit couvrir au moins le double de `RPC_HTTP_SIGNATURE_TTL`, le réglage de validité
+des signatures. Une durée plus courte empêche le démarrage de l'application.
+
+### Transport et réception des événements
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `EVENT_STREAM_TRANSPORT_DRIVER` | `redis` | transport utilisé pour les événements |
 | `EVENT_STREAM_CONSUMER_WAIT_TIME` | 5 s | attente d'un nouvel événement, interrompue dès qu'il arrive |
 | `EVENT_STREAM_CONSUMER_PULL_SIZE` | 50 | événements qu'un processus prend à chaque `pull`, et garde jusqu'à les confirmer |
 | `EVENT_STREAM_CONSUMER_TAKEOVER_TIME` | 60 s | délai avant qu'un autre processus reprenne ce qu'un processus arrêté tenait |
-| `EVENT_STREAM_CONSUMER_HEARTBEAT_TIME` | 20 s | intervalle entre deux signes de vie d'un processus : il renouvelle ce qu'il tient, ou regarde si ce qu'il attend s'est libéré ; au-dessus de 0 et sous `EVENT_STREAM_CONSUMER_TAKEOVER_TIME`, sinon le service ne démarre pas |
+| `EVENT_STREAM_CONSUMER_HEARTBEAT_TIME` | 20 s | intervalle de renouvellement ou de vérification des réservations |
 | `EVENT_STREAM_CONSUMER_SINGLE_ACTIVE` | `false` | un seul processus du service lit à la fois |
-| `EVENT_STREAM_CONSUMER_HANDLE_ONCE_TIME` | 7 jours | durée pendant laquelle un événement déjà traité, reçu de nouveau, n'est pas retraité : marques `handle_once` de `direct`, lignes de `inbox` |
+| `EVENT_STREAM_CONSUMER_HANDLE_ONCE_TIME` | 7 jours | conservation des réussites `handle_once` et des lignes d'inbox traitées |
 | `EVENT_STREAM_CONSUMER_ON_FAILURE` | `block` | conduite quand un handler a épuisé ses essais : `block`, `skip` ou `defer` |
 | `EVENT_STREAM_CONSUMER_BACKOFF_TIMES` | `2,4,8,16,32,60` | secondes d'attente avant chaque nouvel essai d'un handler, et après chaque erreur de lecture du flux ; la dernière se répète |
-| `EVENT_STREAM_CONSUMER_DRIVER` | `direct` | comment le service reçoit : `direct`, `inbox` |
-| `EVENT_STREAM_PUBLISHER_DRIVER` | `outbox` | comment ils partent : `outbox`, `direct` |
-| `EVENT_STREAM_PUBLISHER_OUTBOX_SLEEP_TIME` | 3 s | `outbox` : pause de `stream:publish` quand aucun processus mort n'a rien laissé |
+| `EVENT_STREAM_CONSUMER_DRIVER` | `direct` | réception directe ou réception avec stockage `inbox` |
+
+Le renouvellement indique que le processus travaille encore sur les événements reçus. En attente
+d'une réservation, le transport vérifie au même intervalle si la lecture est disponible.
+`EVENT_STREAM_CONSUMER_HEARTBEAT_TIME` doit être supérieur à zéro et inférieur à
+`EVENT_STREAM_CONSUMER_TAKEOVER_TIME` ; sinon l'application refuse de démarrer.
+
+### Envoi des événements
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `EVENT_STREAM_PUBLISHER_DRIVER` | `outbox` | envoi avec stockage `outbox` ou envoi `direct` |
+| `EVENT_STREAM_PUBLISHER_OUTBOX_SLEEP_TIME` | 3 s | pause de reprise quand aucune publication n'est disponible |
 | `EVENT_STREAM_PUBLISHER_OUTBOX_PUSH_SIZE` | 100 | `outbox` : lignes de l'outbox d'un flux que chaque envoi prend |
 | `EVENT_STREAM_PUBLISHER_OUTBOX_BACKOFF_TIMES` | `2,4,8,16,32,60` | `outbox` : secondes d'attente avant de renvoyer un événement qui n'est pas parti, et après chaque erreur de lecture de l'outbox ; la dernière se répète |
 | `EVENT_STREAM_PUBLISHER_OUTBOX_RELAY_DRIVER` | `database` | `outbox` : où les `stream:publish` d'un service notent lequel envoie chaque flux : `database` (la table `event_stream_publication_relays`) ou `redis` |
-| `EVENT_STREAM_PUBLISHER_OUTBOX_RELAY_REDIS_URL` | vide | avec `redis` : adresse du Redis commun aux instances du service ; sans elle, le service ne démarre pas. Une clé par flux et par service, `stream:{stream}:{service}:relay`, dont le début suit `EVENT_STREAM_TRANSPORT_REDIS_PREFIX` |
-| `EVENT_STREAM_PUBLISHER_OUTBOX_TIMEOUT` | 30 s | `outbox` : attente maximale de la réponse du serveur pour un lot ; au-delà, le lot compte comme raté. Un événement, ou un flux repris par `stream:publish`, reste tenu au plus le double |
+| `EVENT_STREAM_PUBLISHER_OUTBOX_RELAY_REDIS_URL` | vide | adresse Redis des réservations de reprise |
+| `EVENT_STREAM_PUBLISHER_OUTBOX_TIMEOUT` | 30 s | attente maximale de la réponse du transport pour un lot |
+
+Avec les réservations de reprise sur Redis, `EVENT_STREAM_PUBLISHER_OUTBOX_RELAY_REDIS_URL` doit
+désigner le Redis commun aux instances de la même application. Sans cette adresse, l'application ne
+démarre pas. Une clé réserve chaque flux à un processus : `stream:{stream}:{service}:relay`. Le début
+de la clé suit `EVENT_STREAM_TRANSPORT_REDIS_PREFIX`.
+
+Après un dépassement de `EVENT_STREAM_PUBLISHER_OUTBOX_TIMEOUT`, le publisher conserve les événements
+non confirmés pour réessayer l'envoi. La réservation d'un événement ou d'un flux repris par
+`stream:publish` expire au plus après le double de cette durée sans renouvellement.
+
+### Archives et copies
+
+| Variable | Défaut | Rôle |
+|---|---|---|
 | `EVENT_STREAM_ARCHIVE_DISK` | vide | disque de Laravel Rust des exports ; vide, celui de `FILESYSTEM_DISK` |
 | `SHADOW_ANNOUNCE_SIZE` | 100 | lignes de la table source lues à la fois quand le propriétaire les annonce toutes : `shadows:announce`, réponse à `shadows:want` |
 
 - **`RPC_TIMEOUT`**, **`RPC_BREAKER_FAILURE_COUNT`** et **`RPC_BREAKER_OPEN_TIME`** valent pour tout
   pilote d'appels : [quand un appel échoue](/fr/talk/calls#quand-ca-echoue) décrit la mise à l'écart.
-- **`EVENT_STREAM_CONSUMER_ON_FAILURE`** et **`EVENT_STREAM_CONSUMER_BACKOFF_TIMES`** valent pour les
-  handlers qui ne disent rien. Un handler les remplace par ses options
+- **`EVENT_STREAM_CONSUMER_ON_FAILURE`** et **`EVENT_STREAM_CONSUMER_BACKOFF_TIMES`** s'appliquent aux
+  handlers qui ne déclarent pas ces options. Un handler les remplace par ses options
   (`#[stream_handler(tries = 3, backoff = [10.seconds(), 1.minutes()], on_failure = defer)]`), un flux
   par sa déclaration (`Stream::driver("redis").tries(3)…`, plus bas) ; le consumer prend celles du
   handler, sinon celles du flux, sinon ces réglages. Une autre valeur que `block`, `skip` ou `defer`
@@ -100,12 +140,12 @@ dans la section `Archipelago`. Le fichier `src/config/archipelago.rs` n'ajoute q
 savent pas dire :
 
 ```rust
-// services/analytics/src/config/archipelago.rs, l'adresse d'iam
+// services/analytics/src/config/archipelago.rs, iam's address
 use laravel::config::{Config, Env};
 use laravel_archipelago_rpc_http::RpcHttp;
 
 pub fn archipelago(config: &mut Config, env: &Env) {
-    // l'adresse des services qu'analytics appelle : elle appartient au pilote HTTP
+    // The HTTP driver configures the addresses analytics calls.
     config
         .section_mut::<RpcHttp>()
         .service("iam", env.require::<String>("IAM_HOST"));
@@ -113,14 +153,14 @@ pub fn archipelago(config: &mut Config, env: &Env) {
 ```
 
 ```rust
-// services/analytics/src/config/mod.rs, avec les autres fichiers de configuration
+// services/analytics/src/config/mod.rs, alongside existing configuration files
 pub mod archipelago;
 ```
 
 `configure()` le passe à `with_config`, qui s'exécute après le fournisseur du paquet :
 
 ```rust
-// services/analytics/src/app.rs, la configuration
+// services/analytics/src/app.rs, configuration
 use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
 use laravel_archipelago::ArchipelagoServiceProvider;
@@ -142,11 +182,12 @@ pub fn configure() -> ApplicationBuilder {
 | `stream(nom, Stream::driver(…))` | un flux en plus du flux `default`, ou `default` avec un autre pilote ou d'autres options |
 
 Un flux se déclare avec son pilote, puis, au besoin, les options d'échec de ses handlers. Chez
-`analytics`, qui lit aussi les copies d'`iam` sur leur propre flux, et ne bloque pas `default` sur un
-échec :
+`analytics`, la variante suivante sépare le flux des copies d'`iam` et choisit `defer` pour les
+événements de `default`. La configuration complète de l'exemple conserve les copies sur `default` ;
+cette variante montre la déclaration d'un flux supplémentaire :
 
 ```rust
-// services/analytics/src/config/archipelago.rs, avec des flux déclarés
+// services/analytics/src/config/archipelago.rs, with declared streams
 use laravel::config::{Config, Env};
 use laravel::time::ToSpan;
 use laravel_archipelago::Archipelago;
@@ -210,7 +251,7 @@ envoyée en sort dans la même écriture. `id` (clé, nombre croissant donné pa
 d'envoi), `event_id` (l'identifiant de l'événement, celui de l'enveloppe), `event_name`, `stream_name`,
 `envelope` (l'enveloppe entière, destinataires et en-têtes compris), `emitted_at`, `held_by` (le processus qui
 envoie l'événement : celui qui l'a émis, ou un `stream:publish` qui l'a repris), `held_until` (la fin de
-sa tenue, prolongée à chaque essai ; passée, un `stream:publish` peut le reprendre). L'ordre d'envoi suit
+sa réservation, renouvelée à chaque essai ; après expiration, `stream:publish` peut reprendre l'envoi). L'ordre d'envoi suit
 `id` plutôt qu'une date : deux instances n'ont jamais tout
 à fait la même heure, et la base, elle, numérote dans l'ordre des écritures.
 

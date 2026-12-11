@@ -9,40 +9,47 @@ les siennes. Le paquet permet de remplacer le flux et les autres services.
 ## Un événement reçu
 
 ```rust
-// services/analytics/tests/signups.rs
-use app::models::{Mail, Signup};
+// services/notifications/tests/welcome.rs
+use app::mail::Welcome;
+use app::models::Notification;
 use common::iam::events::UserRegistered;
+use common::iam::shadows::UserShadow;
 use common::notifications::events::MailSent;
+use laravel::mail;
 use laravel::testing::prelude::*;
-use laravel_archipelago::testing::streams;
+use laravel_archipelago::testing::{shadows, streams};
+use serde_json::json;
 
 #[laravel::test]
-async fn a_registration_is_noted_once(_app: Application) -> laravel::Result<()> {
+async fn a_registration_is_welcomed_once(_app: Application) -> laravel::Result<()> {
+    // iam announces Ada's copy before UserRegistered arrives.
+    let ada: UserShadow = serde_json::from_value(json!({
+        "id": 42,
+        "name": "Ada",
+        "email": "ada@example.com",
+        "locale": "fr",
+        "created_at": laravel::now().timestamp(),
+        "updated_at": laravel::now().timestamp(),
+    }))?;
+    shadows::announce(ada).await?;
+    let mails = mail::fake();
+    let streams = streams::fake().await;
     let envelope = streams::envelope(&UserRegistered { user_id: 42 })?;
 
     streams::receive(&envelope).await?;
     streams::receive(&envelope).await?;
 
-    assert_eq!(Signup::query().count().await?, 1);
-
-    Ok(())
-}
-
-#[laravel::test]
-async fn a_mail_is_noted_once(_app: Application) -> laravel::Result<()> {
-    let envelope = streams::envelope(&MailSent { notification_id: 1, user_id: 42, kind: "welcome".to_owned() })?;
-
-    streams::receive(&envelope).await?;
-    streams::receive(&envelope).await?;
-
-    assert_eq!(Mail::query().count().await?, 1);
+    assert_eq!(Notification::query().count().await?, 1);
+    mails.assert_queued_times::<Welcome>(1);
+    streams.assert_emitted_times::<MailSent>(1);
+    streams.assert_emitted_where::<MailSent>(|event| event.user_id == 42 && event.kind == "welcome");
 
     Ok(())
 }
 ```
 
-La table de `record_signup` refuse une seconde ligne pour Ada, et celle de `record_mail` une seconde
-ligne pour le même mail : la seconde remise n'ajoute rien.
+Le test livre deux fois la même annonce d'inscription. La protection `handle_once` de `send_welcome`
+écarte la seconde livraison : une seule notification est créée et un seul mail est mis en file.
 
 ## Un événement émis
 
@@ -66,24 +73,30 @@ async fn registering_announces_the_user(app: Application) {
 }
 ```
 
-Avec `fake()`, les événements restent en mémoire et rien ne part. Comme le fake de Laravel Rust,
-il les note à la validation de la transaction, et jamais si elle est annulée. Il vérifie avec
-`assert_emitted`, `assert_emitted_where`, `assert_emitted_times`, `assert_not_emitted`,
-`assert_not_emitted_where` et `assert_nothing_emitted` ; `emitted::<UserRegistered>()` rend les
-événements eux-mêmes, relus depuis leur JSON.
+Dans le test d'inscription d'Ada, `streams::fake()` remplace l'envoi des événements par un stockage en
+mémoire. Après validation de la transaction d'inscription, la variable `streams` permet de vérifier
+que `UserRegistered` a été émis sans envoyer cet événement à Redis. Une transaction annulée n'ajoute
+aucun événement à cette liste.
+
+Les méthodes `assert_emitted` et `assert_emitted_where` vérifient la présence d'un événement ;
+`assert_emitted_times` vérifie le nombre d'émissions. `assert_not_emitted`, `assert_not_emitted_where`
+et `assert_nothing_emitted` vérifient les absences. `emitted::<UserRegistered>()` rend les événements
+enregistrés, reconstruits depuis leur contenu JSON.
 
 ## Un appel à un autre service
+
+`rpc::fake()` installe une doublure qui répond à la place d'`iam` pendant le test. Le test fournit la
+réponse à `Grants`, puis envoie une demande de statistiques à `analytics`. Le contrôle de permission
+utilise la liste fournie par le test, sans contacter `iam`.
 
 ```rust
 // services/analytics/tests/authentication.rs
 use common::foundation::auth;
 use common::foundation::config::Gateway;
-use common::iam::events::UserRegistered;
 use common::iam::rpc::Grants;
 use common::iam::shadows::UserShadow;
-use common::notifications::events::MailSent;
 use laravel::testing::prelude::*;
-use laravel_archipelago::testing::{rpc, shadows, streams};
+use laravel_archipelago::testing::{rpc, shadows};
 use serde_json::{Value, json};
 
 fn identity(app: &Application, id: i64) -> laravel::Result<String> {
@@ -93,7 +106,7 @@ fn identity(app: &Application, id: i64) -> laravel::Result<String> {
     auth::sign(id, expires_at, secret)
 }
 
-// iam : Ada (42) est analyste, Bob (7) n'a aucun rôle
+// iam: Ada (42) is an analyst; Bob (7) has no role.
 fn grants(message: &Grants) -> Option<Vec<String>> {
     Some(match message.user_id {
         42 => vec!["analytics.signups.read".to_owned()],
@@ -101,11 +114,12 @@ fn grants(message: &Grants) -> Option<Vec<String>> {
     })
 }
 
-// iam annonce Ada et Bob : le paquet les écrit dans la copie, comme en production
+// iam announces Ada and Bob; the package updates their local copies.
 async fn announced_users() -> laravel::Result<()> {
     for (id, name, email, locale) in [(42, "Ada", "ada@example.com", "fr"), (7, "Bob", "bob@example.com", "en")] {
         let user: UserShadow = serde_json::from_value(json!({
             "id": id, "name": name, "email": email, "locale": locale, "updated_at": laravel::now().timestamp(),
+            "created_at": laravel::now().timestamp(),
         }))?;
         shadows::announce(user).await?;
     }
@@ -143,14 +157,12 @@ async fn without_identity_iam_is_not_asked(app: Application) {
 
 #[laravel::test]
 async fn the_metrics_read_what_compute_wrote(app: Application) -> laravel::Result<()> {
+    app.freeze_time();
     announced_users().await?;
     let calls = rpc::fake().await;
     calls.answer::<Grants>(grants);
-    streams::receive(&streams::envelope(&UserRegistered { user_id: 42 })?).await?;
-    streams::receive(&streams::envelope(&UserRegistered { user_id: 7 })?).await?;
-    streams::receive(&streams::envelope(&MailSent { notification_id: 1, user_id: 42, kind: "welcome".to_owned() })?).await?;
 
-    // sans analytics:compute, rien n'est lu
+    // No results exist before analytics:compute runs.
     let before: Value = app
         .get("/api/v1/metrics")
         .header("x-identity", identity(&app, 42)?)
@@ -159,7 +171,7 @@ async fn the_metrics_read_what_compute_wrote(app: Application) -> laravel::Resul
         .json();
     assert_eq!(before["hours"].as_array().map(Vec::len), Some(0));
 
-    // un jour calculé deux fois finit pareil
+    // Recomputing the same day produces the same results.
     app.command("analytics:compute").await.assert_successful();
     app.command("analytics:compute").await.assert_successful();
 
@@ -170,12 +182,12 @@ async fn the_metrics_read_what_compute_wrote(app: Application) -> laravel::Resul
         .assert_ok()
         .json();
 
-    // les trois lignes viennent d'être écrites : elles tombent dans la même heure
+    // Both users were created in the same frozen hour.
     let hours = body["hours"].as_array().expect("hours");
     assert_eq!(hours.len(), 1);
     assert_eq!(
-        (hours[0]["signups"].as_i64(), hours[0]["mails"].as_i64(), hours[0]["users_total"].as_i64()),
-        (Some(2), Some(1), Some(2))
+        (hours[0]["signups"].as_i64(), hours[0]["users_total"].as_i64()),
+        (Some(2), Some(2))
     );
 
     Ok(())
@@ -186,13 +198,13 @@ async fn the_metrics_read_what_compute_wrote(app: Application) -> laravel::Resul
 service. Un test ne peut pas écrire la copie lui-même, qui refuse toute écriture sauf celle du paquet.
 
 ```rust
-// services/analytics/src/lib.rs, rendre la configuration visible des tests
+// services/analytics/src/lib.rs, expose configuration to tests
 pub mod config;
 ```
 
-`rpc::fake()` remplace les autres services tant que `calls` existe : aucun appel ne part. Pour chaque
-message, `answer` donne la fonction qui joue l'appelé ; ce qu'elle rend devient le résultat de
-`rpc::send`, comme si `iam` avait répondu :
+La variable `calls` garde la doublure active pendant le test. Pour chaque message attendu,
+`calls.answer` enregistre une fonction qui produit la réponse. Quand le code testé envoie `Grants`
+avec `rpc::send`, le paquet appelle cette fonction et renvoie le résultat au code testé :
 
 ```
 analytics, dans le test                         la fonction du test
@@ -207,22 +219,23 @@ rpc::send(Grants { user_id: 42 })   ──────►   grants(&Grants { use
   oublié ne passe pas inaperçu.
 - `assert_sent`, `assert_not_sent`, `assert_sent_count` et `assert_nothing_sent` vérifient ce qui
   a été envoyé ; `sent()` rend les appels envoyés, avec leurs en-têtes.
-- Une réponse gardée avec `.remember` va où `RPC_CACHE_DRIVER` le dit. Mettez
-  `("RPC_CACHE_DRIVER", "memory")` dans `src/testing.rs`, à côté de `CACHE_STORE` : chaque
-  test démarre sans réponse gardée, comme son cache.
+- Le réglage `RPC_CACHE_DRIVER` choisit le stockage des réponses conservées par `.remember` :
+  `memory` conserve les réponses dans l'application de test, `redis` utilise le Redis configuré.
+  Mettez `("RPC_CACHE_DRIVER", "memory")` dans `src/testing.rs`, à côté de `CACHE_STORE`, pour
+  que chaque test démarre avec un stockage de réponses vide.
 
 `answer` accepte aussi une réponse fixe, une suite de réponses données dans l'ordre, ou un service
 en panne :
 
 ```rust
-// Ada perd son rôle : iam répond sa permission, puis plus rien
+// Ada loses her role: iam returns the permission once, then an empty list.
 calls.answer::<Grants>(
     rpc::sequence()
         .push(Some(vec!["analytics.signups.read".to_owned()]))
         .push(Some(vec![])),
 );
 
-// iam en panne : rpc::send échoue avec Unavailable, comme quand iam ne répond pas
+// An unavailable iam makes rpc::send fail with Unavailable.
 calls.answer::<Grants>(rpc::unavailable());
 ```
 

@@ -1,7 +1,8 @@
 # Flux d'événements Redis
 
 `laravel-archipelago-stream-transport-redis` publie et lit les événements avec Redis Streams. Son
-fournisseur, `RedisStreamServiceProvider`, l'enregistre sous le nom `redis`. Il demande Redis 7 ou plus.
+fournisseur, `RedisStreamServiceProvider`, enregistre le transport sous le nom `redis`.
+La bibliothèque demande Redis 7 ou plus.
 Un autre système se branche par son propre pilote : voir [écrire un pilote](/fr/extend/driver).
 
 ```toml
@@ -63,13 +64,16 @@ sous ce nom chaque événement qu'il lui donne, jusqu'à sa confirmation.
 | `read` | `XRANGE`, sans rien prendre ; avec `acknowledged`, jusqu'à la limite confirmée au plus |
 | `trim` | `XTRIM … MINID`, juste après la plus ancienne de `until` et de la limite confirmée |
 
-La limite confirmée est, pour chaque groupe, sa dernière position lue, ou l'entrée juste avant son
-plus vieil événement en attente ; la plus petite parmi tous les groupes du flux.
+Le transport calcule une limite pour chaque groupe de lecture : la dernière position lue si aucun
+événement n'attend de confirmation, ou la position précédant le plus ancien événement en attente.
+La limite confirmée du flux est la plus ancienne de ces limites. Le nettoyage conserve ainsi les
+événements encore nécessaires à au moins un groupe.
 
 L'attente des nouveaux événements bloque la connexion qui la porte : le pilote la fait sur une
 connexion à part, comme le demande la doc Redis de Laravel Rust, pour ne pas retenir les autres
-commandes du processus. Si Redis ne répond plus, `stream:consume` ne s'arrête pas : il réessaie après
-1 s, puis 2, 4… jusqu'à 60 s, et signale chaque erreur.
+commandes du processus. Si Redis ne répond plus, le consumer signale l'erreur et réessaie la lecture.
+`EVENT_STREAM_CONSUMER_BACKOFF_TIMES` fixe les attentes entre ces essais : par défaut 2, 4, 8, 16, 32,
+puis 60 secondes. Après le dernier délai de la liste, le consumer réutilise ce délai à chaque échec.
 
 ## Un ou plusieurs lecteurs
 
@@ -86,9 +90,9 @@ attendent, et regardent au même rythme si la clé s'est libérée. En prenant l
 traite du plus ancien au plus récent avant les nouveaux :
 
 ```
-analytics:7f3a lit, Ada échoue avec block ; le processus meurt
-analytics:c21e attend l'expiration de la clé (EVENT_STREAM_CONSUMER_TAKEOVER_TIME), prend la main
-  reprend Ada et Bob, notés au nom de 7f3a → Ada, Bob, puis Carla
+processus notifications:7f3a : send_welcome échoue sur l'inscription d'Ada avec block, puis le processus s'arrête
+processus notifications:c21e : attend l'expiration du verrou (EVENT_STREAM_CONSUMER_TAKEOVER_TIME), prend la lecture
+  reprend les inscriptions réservées à 7f3a, puis lit les nouvelles inscriptions
 ```
 
 Un arrêt propre rend la clé tout de suite : l'autre processus prend la main sans attendre.

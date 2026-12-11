@@ -2,9 +2,9 @@
 
 À la fin de cette page, `analytics` ne montre ses chiffres qu'à un utilisateur qui en a la permission.
 
-La passerelle dit à `analytics` qui fait la demande, avec l'en-tête `X-Identity`. `analytics` trouve
-cet utilisateur dans sa [copie](/fr/talk/copies). Ses permissions, elles, viennent de ses rôles, que
-seul `iam` connaît : `analytics` les lui demande.
+La passerelle transmet l'identité d'Ada dans l'en-tête signé `X-Identity`. Le contrôle d'identité
+d'`analytics` retrouve Ada dans la [copie locale des utilisateurs](/fr/talk/copies). La politique de
+lecture des statistiques demande ensuite les permissions d'Ada à `iam`, où sont conservés les rôles.
 
 ```
 passerelle            analytics                                   iam
@@ -20,10 +20,11 @@ passerelle            analytics                                   iam
 
 ## Le contrat
 
-Le message est la question, avec les règles qui la vérifient avant qu'elle parte :
+Le message `Grants` contient l'identifiant de l'utilisateur dont on demande les permissions. Le paquet
+vérifie les règles du message avant l'envoi : ici, l'identifiant doit être supérieur ou égal à 1.
 
 ```rust
-// common/src/iam/rpc/mod.rs, avec les autres messages
+// common/src/iam/rpc/mod.rs, alongside existing messages
 mod grants;
 
 pub use grants::Grants;
@@ -35,7 +36,7 @@ use laravel::validation::Validate;
 use laravel_archipelago::rpc::Message;
 use serde::{Deserialize, Serialize};
 
-// les permissions qu'un utilisateur tient de ses rôles
+// Permissions granted by the user's roles.
 #[derive(Message, Serialize, Deserialize, Validate)]
 #[rpc(service = "iam", answer = Vec<String>)]
 pub struct Grants {
@@ -46,8 +47,10 @@ pub struct Grants {
 
 La réponse est la liste des noms de permissions, comme `["analytics.signups.read"]`.
 
-Le client est la façade que les autres services utilisent. `iam` l'écrit, parce que lui seul sait ce
-qu'on peut garder et quand l'oublier :
+`IamClient` regroupe les fonctions communes qui interrogent `iam`. La fonction `grants` envoie le
+message et conserve la liste de permissions pour les appels suivants. La fonction `forget_grants`
+efface cette liste après un changement de rôles. Le choix de conservation reste ainsi dans le code
+partagé d'`iam`, au lieu d'être répété chez chaque appelant :
 
 ```rust
 // common/src/iam/services/mod.rs
@@ -68,7 +71,7 @@ pub struct IamClient;
 impl IamClient {
     pub async fn grants(user_id: i64) -> laravel::Result<Vec<String>> {
         let grants = rpc::send(Grants { user_id })
-            // une semaine : iam oublie la réponse dès que les rôles de l'utilisateur changent
+            // Cache for one week; iam invalidates the answer when the user's roles change.
             .remember(Self::grants_key(user_id), 7.days())
             .await?;
 
@@ -79,7 +82,7 @@ impl IamClient {
         rpc::forget(&Self::grants_key(user_id)).await
     }
 
-    // une clé par utilisateur, qui garde toute sa liste
+    // One key per user stores the complete permission list.
     fn grants_key(user_id: i64) -> String {
         format!("iam:grants:{user_id}")
     }
@@ -88,7 +91,8 @@ impl IamClient {
 
 ## iam répond
 
-Un utilisateur a des rôles, et un rôle a des permissions. `iam` les garde dans quatre tables :
+Un utilisateur a des rôles, et un rôle a des permissions. Le schéma utilise cinq tables, avec les deux
+tables qui relient utilisateurs, rôles et permissions :
 
 ```
 users ──< role_user >── roles ──< permission_role >── permissions
@@ -135,7 +139,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
 Une fonction marquée `#[answers]` répond au message qu'elle reçoit. Le paquet sert la route.
 
 ```rust
-// services/iam/src/rpc/mod.rs, avec les autres réponses
+// services/iam/src/rpc/mod.rs, alongside existing answers
 mod grants;
 ```
 
@@ -154,7 +158,7 @@ pub async fn grants(message: Grants) -> laravel::Result<Option<Vec<String>>> {
         .pluck::<String>("p.name")
         .await?;
 
-    // deux rôles peuvent donner la même permission
+    // Two roles may grant the same permission.
     names.sort();
     names.dedup();
 
@@ -163,7 +167,7 @@ pub async fn grants(message: Grants) -> laravel::Result<Option<Vec<String>>> {
 ```
 
 ```rust
-// services/iam/src/lib.rs, avec les autres modules
+// services/iam/src/lib.rs, alongside existing modules
 pub mod rpc;
 ```
 
@@ -194,7 +198,7 @@ use hmac::{Hmac, Mac};
 use serde_json::{Value, json};
 use sha2::Sha256;
 
-// X-Identity vaut {contenu}.{signature} : le contenu est un JSON en base64url avec `sub` et `exp`
+// X-Identity is {payload}.{signature}; payload is base64url JSON containing sub and exp.
 
 pub fn sign(id: i64, expires_at: i64, secret: &str) -> laravel::Result<String> {
     let payload = URL_SAFE_NO_PAD.encode(json!({ "sub": id, "exp": expires_at }).to_string());
@@ -206,7 +210,7 @@ pub fn sign(id: i64, expires_at: i64, secret: &str) -> laravel::Result<String> {
 pub fn user_id(header: &str, secret: &str, now: i64) -> Option<i64> {
     let (payload, signature) = header.split_once('.')?;
 
-    // comparaison en temps constant
+    // Compare signatures in constant time.
     mac(secret, payload)
         .ok()?
         .verify_slice(&hex::decode(signature).ok()?)
@@ -244,10 +248,11 @@ pub struct Gateway {
 }
 ```
 
-Le garde `TrustedIdentity` donne à Laravel Rust l'utilisateur de la demande : il vérifie
-`X-Identity`, puis lit l'utilisateur dans la copie locale. Laravel Rust appelle un tel garde un
-`RequestGuard` ; `FoundationServiceProvider` le fait trouver
-([Ce que foundation ajoute](/fr/talk/common#ce-que-foundation-ajoute)).
+`TrustedIdentity` est le contrôle d'authentification qui fournit à Laravel Rust l'utilisateur de la
+demande. Ce contrôle vérifie la signature de `X-Identity`, puis cherche l'utilisateur dans la copie
+locale. Laravel Rust appelle ce type de contrôle un `RequestGuard`. Le fournisseur
+`FoundationServiceProvider` enregistre le code de `common` pour que Laravel Rust trouve
+`TrustedIdentity` ([Ce que foundation ajoute](/fr/talk/common#ce-que-foundation-ajoute)).
 
 ```rust
 // common/src/foundation/auth/trusted_identity_guard.rs
@@ -280,8 +285,9 @@ impl RequestGuard for TrustedIdentity {
 }
 ```
 
-La permission se vérifie dans une politique. La règle est la même pour tous les services : un geste
-est permis si l'utilisateur en tient la permission. Elle est écrite une fois :
+Une politique décide si l'utilisateur peut effectuer une action. Pour la lecture des statistiques,
+la règle autorise Ada quand la liste renvoyée par `iam` contient la permission de lecture. La fonction
+commune suivante applique cette vérification aux permissions demandées par chaque politique :
 
 ```rust
 // common/src/foundation/auth/permissions.rs
@@ -348,7 +354,7 @@ pub mod signup;
 ```
 
 ```rust
-// services/analytics/src/lib.rs, avec les autres modules
+// services/analytics/src/lib.rs, alongside existing modules
 pub mod policies;
 ```
 
@@ -386,9 +392,11 @@ de chaque service.
 
 ## Garder une réponse
 
-`.remember(clé, durée)` garde la réponse dans le Redis commun : les demandes suivantes du même
-utilisateur ne coûtent plus d'appel. Une réponse « rien » (`None`) n'est pas gardée ; une liste vide,
-si : l'utilisateur n'a alors aucune permission jusqu'à ce qu'`iam` oublie la réponse.
+`.remember(clé, durée)` conserve une réponse sous la clé fournie jusqu'à l'expiration de la durée ou
+son effacement. Par défaut, le stockage est le Redis commun. Pour `Grants`, les demandes suivantes
+d'Ada réutilisent la liste conservée sans appeler `iam`. Une absence de réponse (`None`) n'est pas
+conservée. Une liste vide est conservée : Ada reste sans permission jusqu'à l'expiration ou
+l'effacement de cette réponse.
 
 Quand la durée de validité est dans la réponse elle-même, comme l'échéance d'un jeton, utilisez
 `.remember_until(clé, durée)` : `durée` est une fonction qui lit la réponse et rend le temps pendant
@@ -397,8 +405,16 @@ lequel la garder. Une durée nulle ne garde rien, et l'appel répond « rien ».
 Gardez ce qui est lu souvent et change rarement. Ne gardez pas ce qui doit être exact à chaque
 demande : un jeton qu'on vient de révoquer doit cesser de fonctionner immédiatement.
 
-Une réponse gardée devient fausse dès que la donnée change. C'est donc au propriétaire de
-l'effacer : `iam` oublie les permissions d'un utilisateur dès qu'il change ses rôles.
+Dans cet exemple, le code appelant `IamClient::grants` écrit la réponse dans le Redis partagé.
+L'action `assign_role`, chez `iam`, sait quand les rôles d'Ada changent : cette action efface la
+réponse devenue périmée. Au prochain appel de `grants`, l'appelant redemande les permissions à `iam`
+et conserve la nouvelle réponse.
+
+La méthode `IamClient::forget_grants` utilise le même calcul de clé que `IamClient::grants` ; le
+placement dans le client évite de répéter ce calcul. L'effacement reste déclenché par l'action
+d'attribution du rôle, pas par les applications qui consultent les permissions. Ce mécanisme repose
+sur le Redis partagé : effacer un cache en mémoire chez `iam` ne supprimerait pas la réponse gardée
+en mémoire chez un appelant.
 
 ```rust
 // services/iam/src/actions/assign_role.rs
@@ -415,7 +431,7 @@ pub async fn assign_role(user_id: i64, role_id: i64) -> laravel::Result<()> {
 ```
 
 ```rust
-// services/iam/src/actions/mod.rs, avec les autres actions
+// services/iam/src/actions/mod.rs, alongside existing actions
 pub mod assign_role;
 ```
 
@@ -436,7 +452,7 @@ use laravel::validation::Validate;
 use laravel_archipelago::rpc::Message;
 use serde::{Deserialize, Serialize};
 
-// la version 1 rendait les permissions de tous les services
+// Version 1 returned permissions for every service.
 #[derive(Message, Serialize, Deserialize, Validate)]
 #[rpc(service = "iam", name = "grants", version = 2, answer = Vec<String>)]
 pub struct GrantsV2 {
@@ -448,7 +464,7 @@ pub struct GrantsV2 {
 ```
 
 ```rust
-// common/src/iam/rpc/mod.rs, avec les autres messages
+// common/src/iam/rpc/mod.rs, alongside existing messages
 mod grants;
 mod grants_v2;
 
@@ -479,9 +495,10 @@ la réponse revienne, la relancer exécuterait l'action deux fois.
 
 ## Les intercepteurs
 
-Un intercepteur entoure chaque appel : il agit sur l'appel quand il part de l'appelant, puis quand il
-arrive chez le service appelé, avant la fonction `#[answers]`. Il reçoit l'appel entier : le service,
-le message, sa version, son contenu et ses en-têtes.
+Un intercepteur ajoute un contrôle ou une modification à un appel. Au départ, un intercepteur peut
+modifier les en-têtes. À l'arrivée, `RetryGuard` peut refuser un appel déjà reçu avant l'exécution de
+la fonction `#[answers]`. Chaque application active ses propres intercepteurs ; le paquet fournit
+le nom du destinataire, le message, la version, le contenu et les en-têtes.
 
 ### Refuser un appel déjà reçu
 
@@ -495,7 +512,7 @@ signé avec le reste. L'intercepteur `RetryGuard`, fourni par le paquet, refuse 
 déjà vu l'identifiant :
 
 ```rust
-// laravel-archipelago/src/rpc/reject_replays.rs   (fourni par le paquet)
+// crates/laravel-archipelago/src/rpc/interceptors.rs (provided by the package)
 use laravel::cache;
 use serde_json::Value;
 
@@ -507,13 +524,13 @@ pub struct RetryGuard;
 impl RpcInterceptor for RetryGuard {
     fn outgoing(&self, _call: &mut Call) {}
 
-    // l'appel arrive : refusé si son identifiant a déjà été vu
+    // Reject an incoming call whose ID has already been received.
     async fn incoming(&self, call: &Call, next: Next<'_>) -> laravel::Result<Option<Value>> {
         let Some(id) = call.headers.get("call-id") else {
             laravel::abort!(403);
         };
-        // RPC_RETRY_GUARD_TIME : rpc-http refuse de démarrer s'il est plus court que le double de
-        // RPC_HTTP_SIGNATURE_TTL, la durée pendant laquelle une signature reste acceptée
+        // RPC_RETRY_GUARD_TIME must be at least twice
+        // RPC_HTTP_SIGNATURE_TTL, the accepted signature clock skew.
         let remembered = std::time::Duration::from(laravel::config().section::<Archipelago>().rpc_retry_guard_time);
         if !cache::add(&format!("archipelago:call-id:{id}"), true, remembered).await? {
             laravel::abort!(403);
@@ -527,12 +544,13 @@ impl RpcInterceptor for RetryGuard {
 `RetryGuard` garde l'identifiant de chaque appel reçu dans le cache du service. Ce cache doit être
 commun à toutes les instances du service : réglez `CACHE_STORE=database` ou `redis`. Avec `memory`, la
 valeur par défaut, chaque instance a son propre cache, et un appel copié puis renvoyé à une autre
-instance passe. Comme il interroge ce cache à chaque appel reçu, il n'est pas actif par défaut. Activez-le là où un appel rejoué ferait du tort.
+instance passe. `RetryGuard` consulte ce cache à chaque appel reçu et n'est pas actif par défaut.
+Activez `RetryGuard` pour les réponses dont une seconde exécution ne doit pas être acceptée.
 
 Pour toutes les réponses d'`iam` :
 
 ```rust
-// services/iam/src/app.rs, les intercepteurs
+// services/iam/src/app.rs, interceptors
 use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
 use laravel_archipelago::rpc::RetryGuard;
@@ -554,7 +572,7 @@ pub fn configure() -> ApplicationBuilder {
 Pour cette seule réponse, une liste vide n'ajoute aucun intercepteur ; les intercepteurs globaux du service restent actifs :
 
 ```rust
-// services/iam/src/rpc/grants.rs, sans intercepteur ajouté à cette seule réponse
+// services/iam/src/rpc/grants.rs, without a response-specific interceptor
 use common::iam::rpc::Grants;
 use laravel::db::{self, col};
 use laravel_archipelago::rpc::answers;
@@ -568,7 +586,7 @@ pub async fn grants(message: Grants) -> laravel::Result<Option<Vec<String>>> {
         .pluck::<String>("p.name")
         .await?;
 
-    // deux rôles peuvent donner la même permission
+    // Two roles may grant the same permission.
     names.sort();
     names.dedup();
 
@@ -576,8 +594,64 @@ pub async fn grants(message: Grants) -> laravel::Result<Option<Vec<String>>> {
 }
 ```
 
-Avec plusieurs instances d'`iam`, réglez `CACHE_STORE` sur `redis` ou `database` : sinon chaque
-instance garde ses identifiants pour elle, et un appel copié peut être rejoué sur une autre.
+### Transmettre le contexte
+
+Dans l'exemple, le middleware `set_locale` d'`analytics` range la langue de l'utilisateur dans le
+contexte Laravel : `context::add("locale", "fr")`. Chaque ligne de journal d'`analytics` porte alors
+`locale=fr`. Quand `analytics` appelle `iam` avec `Grants`, le contexte d'`iam` ne contient pas
+cette langue : la réponse s'exécute dans le contexte d'`iam`, pas dans celui de l'appelant.
+
+L'intercepteur `PropagateContext`, fourni par le paquet, fait ce que Laravel fait pour un job mis en
+file : l'appel emporte les valeurs du contexte de l'appelant. Au départ, `PropagateContext` ajoute
+chaque valeur écrite avec `context::add` aux en-têtes de l'appel, sous la clé `context.<nom>`. À
+l'arrivée, `PropagateContext` range ces valeurs dans le contexte du service appelé, avant la
+fonction `#[answers]`.
+
+```
+analytics                                iam
+context::add("locale", "fr")
+rpc::send(Grants { user_id: 42 })
+  PropagateContext, au départ  ──────▶   PropagateContext, à l'arrivée
+  {"call-id": "…",                         context::add("locale", "fr")
+   "context.locale": "\"fr\""}             grants : context::get("locale") vaut "fr"
+                                           journaux d'iam : locale=fr
+```
+
+Les valeurs écrites avec `context::add_hidden` restent dans le service. `PropagateContext` n'est pas
+actif par défaut : chaque service l'active pour tout le service, celui qui appelle comme celui qui
+répond. Un intercepteur placé sur une seule réponse, avec `#[answers(interceptors = [...])]`, ne
+s'exécute qu'à l'arrivée et ne transmettrait rien au départ.
+
+```rust
+// services/iam/src/app.rs and services/analytics/src/app.rs, interceptors
+use laravel::Application;
+use laravel::foundation::ApplicationBuilder;
+use laravel_archipelago::rpc::PropagateContext;
+use laravel_archipelago::{ArchipelagoServiceProvider, WithInterceptors};
+
+pub fn configure() -> ApplicationBuilder {
+    Application::configure()
+        .with_providers(|providers| {
+            providers.add(ArchipelagoServiceProvider);
+        })
+        .with_interceptors(|interceptors| {
+            interceptors.rpc(|rpc| {
+                rpc.append(PropagateContext);
+            });
+        })
+}
+```
+
+Chaque valeur `context.*` est un texte JSON, signé avec le reste de `X-Rpc-Context` : une valeur
+modifiée en route fait refuser l'appel. Un objet passe comme un texte ou un nombre. Un client écrit
+dans un autre langage encode chaque valeur en JSON pour l'envoyer et la décode pour la lire, par
+exemple en Go :
+
+```go
+// Send the caller's locale with the call.
+locale, _ := json.Marshal("fr")
+context := map[string]string{"call-id": id, "context.locale": string(locale)}
+```
 
 ## En production
 

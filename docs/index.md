@@ -15,9 +15,9 @@ hero:
 
 features:
   - title: Des appels sur contrats
-    details: Un service en interroge un autre avec un message qu'ils partagent. L'appel est une requête HTTP signée, et aucun des deux côtés n'écrit de route.
+    details: analytics demande les permissions d'un utilisateur à iam avec le message partagé Grants. Le transport HTTP signe l'appel et fournit la route qui reçoit le message.
   - title: Des événements fiables
-    details: Un événement part une fois la transaction validée. Un handler en échec est relancé seul, et un événement gardé en base est renvoyé après une panne.
+    details: Avec l'envoi outbox, l'événement est conservé en base avec l'inscription, puis envoyé après validation. La commande de reprise renvoie les événements laissés par un processus arrêté. Une fonction de traitement en échec peut être relancée seule.
   - title: Des copies en lecture seule
     details: Un service garde dans sa base les colonnes d'un autre dont il a besoin pour filtrer et joindre, tenues à jour par les événements du propriétaire.
   - title: Des transports remplaçables

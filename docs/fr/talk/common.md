@@ -2,10 +2,11 @@
 
 À la fin de cette page, vous savez ce qui va dans `common`, ce qui n'y va pas et comment c'est rangé.
 
-Pour qu'`analytics` interroge `iam`, les deux doivent écrire la question et la réponse de la même
-façon. Ces contrats ne peuvent vivre ni chez l'un ni chez l'autre : ils vont dans `common`, une
-seule bibliothèque Rust, avec un dossier par service qui publie quelque chose et un pour ce que tous
-utilisent.
+Pour demander les permissions d'Ada, `analytics` et `iam` partagent la définition du message `Grants`
+et de sa réponse. Ces contrats sont rangés dans `common`, une bibliothèque Rust dont les deux
+applications dépendent. `analytics` peut ainsi envoyer `Grants` sans dépendre des modèles ni des
+contrôleurs d'`iam`. Un dossier regroupe les contrats de chaque application ; `foundation` regroupe le
+code commun d'authentification et de langue.
 
 ```
 common/
@@ -34,11 +35,12 @@ services/analytics ──► common ◄── services/iam
         └──────────── jamais ─────────┘
 ```
 
-Un service dépend de `common`, jamais d'un autre service. Le compilateur tient cette frontière : le
-modèle `User` d'`iam` n'existe pas pour `analytics`, qui ne peut donc ni le lire ni s'y lier.
+Dans les dépendances de l'exemple, `analytics` et `iam` utilisent `common`, sans dépendre du code de
+l'autre application. Le modèle `User` reste dans l'application `iam` ; `analytics` utilise le contrat
+`Grants` et le modèle de copie `UserShadow` définis dans `common`.
 
 ```toml
-# services/analytics/Cargo.toml, sous [dependencies]
+# services/analytics/Cargo.toml, under [dependencies]
 common = { path = "../../common" }
 ```
 
@@ -95,7 +97,7 @@ pub mod events;
 
 ```rust
 // common/build.rs
-// recompile quand la migration d'une copie change
+// Rebuild when a shadow migration changes.
 fn main() {
     println!("cargo::rerun-if-changed=src/iam/database");
 }
@@ -106,17 +108,19 @@ bibliothèque, l'attribut [`#[shadow]`](/fr/talk/copies) les lit.
 
 ## Ce que foundation ajoute
 
-`foundation` a son fournisseur, que chaque service active une fois dans son `app.rs`
-([Brancher un service](/fr/understand/service#les-fournisseurs)). Il fait trois choses :
+`FoundationServiceProvider` active le code de `foundation` dans chaque application. Chaque `app.rs`
+enregistre ce fournisseur une fois ([Brancher un service](/fr/understand/service#les-fournisseurs)).
+Le fournisseur active trois éléments :
 
-- Il demande à Laravel Rust de lire les réglages écrits dans `common`, comme `Gateway`
+- Le fournisseur demande à Laravel Rust de lire les réglages écrits dans `common`, comme `Gateway`
   (`GATEWAY_SECRET`), par `config.discover`. Sans cela, le garde répond par une erreur 500 à la première
   demande authentifiée.
-- Il demande à Laravel Rust de trouver les marques écrites dans `common`, comme le `#[singleton]` du
+- Le fournisseur demande à Laravel Rust de trouver les marques écrites dans `common`, comme le `#[singleton]` du
   [garde `TrustedIdentity`](/fr/talk/calls#analytics-verifie-l-identite-et-la-permission). Laravel
   Rust ne les cherche seul que dans le code de l'application ; une bibliothèque le lui demande par
   `app.discover`.
-- Il ajoute à toute demande le middleware qui note la langue du visiteur.
+- Le fournisseur ajoute `set_locale`, la fonction exécutée à l'arrivée d'une demande pour noter la
+  langue du visiteur.
 
 ```rust
 // common/src/foundation/provider.rs
@@ -163,7 +167,7 @@ use laravel::http::{Next, Request, Response, middleware};
 
 #[middleware]
 pub async fn set_locale(request: Request, next: Next) -> laravel::Result<Response> {
-    // « fr-FR,fr;q=0.9,en;q=0.8 » donne « fr »
+    // "fr-FR,fr;q=0.9,en;q=0.8" resolves to "fr".
     let locale = request
         .header("accept-language")
         .and_then(|header| header.split([',', ';', '-']).next())

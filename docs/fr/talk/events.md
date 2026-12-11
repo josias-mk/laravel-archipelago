@@ -1,11 +1,11 @@
 # Publier et traiter des événements
 
-À la fin de cette page, une inscription dans `iam` est annoncée, `analytics` en garde une ligne, et
-ses statistiques par heure se calculent depuis ces lignes.
+À la fin de cette page, une inscription dans `iam` déclenche le mail de bienvenue dans
+`notifications`. `analytics` calcule les inscriptions par heure depuis sa copie des utilisateurs.
 
 ```
-iam : écrit l'utilisateur et annonce UserRegistered ──► flux ─┬─► notifications
-        (une seule transaction)                               └─► analytics
+iam : écrit l'utilisateur et annonce UserRegistered ──► flux ──► notifications
+        (une seule transaction)
 ```
 
 `iam` ne sait pas qui écoute. Ajouter un service qui réagit à une inscription ne demande aucun
@@ -32,7 +32,7 @@ pub struct UserRegistered {
     pub user_id: i64,
 }
 
-// la version 1 appelait ce champ `id`
+// Version 1 named this field `id`.
 fn upcast(from: u32, mut value: Value) -> Value {
     if from == 1
         && let Some(fields) = value.as_object_mut()
@@ -45,13 +45,18 @@ fn upcast(from: u32, mut value: Value) -> Value {
 }
 ```
 
-`version` et `upcast` servent à [faire évoluer un événement](#faire-evoluer-un-evenement) : ignorez-les
-pour l'instant. L'événement ne porte que l'identifiant. Un service qui a besoin du nom ou de l'adresse les lit dans
-sa [copie](/fr/talk/copies), tenue à jour, au lieu de les recopier depuis un événement qui peut être
-traité longtemps après.
+`version` identifie le format du contenu de l'événement : les champs attendus et leur signification.
+Ici, la version 1 utilise `id` et la version 2 utilise `user_id` ; les deux versions sont encodées en
+JSON. La fonction `upcast` convertit l'ancien contenu avant le traitement
+([faire évoluer un événement](#faire-evoluer-un-evenement)). `UserRegistered` ne porte que
+l'identifiant de l'utilisateur. Pour préparer le mail de bienvenue, `send_welcome` lit le nom et
+l'adresse dans la [copie des utilisateurs](/fr/talk/copies). Ces valeurs suivent les changements
+annoncés par `iam`, au lieu de rester celles d'un ancien événement d'inscription.
 
-Par défaut, l'événement est écrit en base avec l'inscription, puis envoyé juste après le commit : aucune
-inscription ne se perd ([ce que le paquet garantit](#ce-que-le-paquet-garantit)).
+Avec l'envoi `outbox`, choisi par défaut, l'action d'inscription écrit l'événement en base dans la
+même transaction que l'utilisateur. Le publisher commence l'envoi après validation ; la commande de
+reprise peut retrouver un événement non envoyé après un arrêt du processus
+([ce que le paquet garantit](#ce-que-le-paquet-garantit)).
 
 ## iam annonce
 
@@ -72,7 +77,7 @@ pub async fn register_user(request: &RegisterRequest) -> laravel::Result<User> {
     let name = request.name.as_str();
     let email = request.email.as_str();
     let password = request.password.as_str();
-    // posée par set_locale à l'arrivée de la demande
+    // Set by set_locale when the request arrives.
     let locale = context::get::<String>("locale").unwrap_or_else(|| "en".to_owned());
     let locale = locale.as_str();
 
@@ -88,7 +93,7 @@ pub async fn register_user(request: &RegisterRequest) -> laravel::Result<User> {
 ```
 
 ```rust
-// services/iam/src/actions/mod.rs, avec les autres actions
+// services/iam/src/actions/mod.rs, alongside existing actions
 pub mod register_user;
 ```
 
@@ -106,7 +111,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.id();
             table.string("name");
             table.string("email").unique();
-            // la langue notée à l'inscription
+            // Locale recorded at registration.
             table.string("locale").default("en");
             table.timestamp("email_verified_at").nullable();
             table.string("password");
@@ -118,12 +123,12 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
 ```
 
 ```rust
-// services/iam/src/lib.rs, avec les autres modules
+// services/iam/src/lib.rs, alongside existing modules
 pub mod actions;
 ```
 
 ```rust
-// services/iam/src/http/handlers/auth.rs, l'inscription ; la connexion est dans « Autres langages »
+// services/iam/src/http/handlers/auth.rs, registration; login is shown in Other Languages
 use laravel::hash::Password;
 use laravel::prelude::*;
 use serde::Serialize;
@@ -157,12 +162,12 @@ pub async fn register(
 ```
 
 ```rust
-// services/iam/src/http/handlers/mod.rs, avec les autres modules
+// services/iam/src/http/handlers/mod.rs, alongside existing modules
 pub mod auth;
 ```
 
 ```rust
-// services/iam/src/routes/api.rs, l'inscription
+// services/iam/src/routes/api.rs, registration
 use laravel::http::middleware::Throttle;
 use laravel::prelude::*;
 
@@ -179,71 +184,8 @@ L'événement ne part qu'une fois la transaction validée, et jamais si elle est
 événement de Laravel Rust attend la validation avant ses `#[listener]`. Hors d'une transaction,
 il part tout de suite : ce qui a été écrit avant `emit` l'est déjà.
 
-## analytics garde une ligne par inscription
-
-`analytics` ne compte rien en recevant l'événement : il écrit une ligne dans un journal, et ses
-statistiques se calculent plus tard depuis ces lignes ([plus bas](#analytics-calcule-ses-statistiques-par-heure)).
-
 ```rust
-// services/analytics/database/migrations/2026_12_02_000000_create_signups_table.rs
-use laravel::db::AnyTransaction;
-
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
-    tx.schema()
-        .create("signups", |table| {
-            table.id();
-            table.big_integer("user_id").unique();
-            table.timestamps();
-        })
-        .await
-}
-```
-
-```rust
-// services/analytics/src/models/signup.rs
-use laravel::model::model;
-use laravel::time::Timestamp;
-
-#[model]
-pub struct Signup {
-    pub id: i64,
-    pub user_id: i64,
-    pub created_at: Timestamp,
-    pub updated_at: Timestamp,
-}
-```
-
-```rust
-// services/analytics/src/models/mod.rs, avec les autres modèles
-mod signup;
-
-pub use signup::Signup;
-```
-
-```rust
-// services/analytics/src/handlers/mod.rs, avec les autres handlers
-mod record_signup;
-```
-
-```rust
-// services/analytics/src/handlers/record_signup.rs
-use common::iam::events::UserRegistered;
-use laravel::model::create;
-use laravel_archipelago::stream::stream_handler;
-
-use crate::models::Signup;
-
-// une seconde livraison d'Ada trouve sa ligne et n'en écrit pas d'autre
-#[stream_handler]
-pub async fn record_signup(event: UserRegistered) -> laravel::Result<()> {
-    Signup::first_or_create(Signup::user_id.eq(event.user_id), create!(Signup { .. })).await?;
-
-    Ok(())
-}
-```
-
-```rust
-// services/analytics/src/lib.rs, avec les autres modules
+// services/notifications/src/lib.rs, alongside existing modules
 pub mod handlers;
 ```
 
@@ -253,74 +195,12 @@ du service sont trouvées toutes seules ; une autre bibliothèque ajoute les sie
 `config.section_mut::<Archipelago>().discover(env!("CARGO_CRATE_NAME"))` dans la fonction `config`
 de son fournisseur.
 
-## analytics garde aussi une ligne par mail
-
-`notifications` annonce `MailSent` quand il confie un mail à la file ([copies](/fr/talk/copies)).
-`analytics` l'écoute comme `UserRegistered` : une ligne par mail, trouvée par `notification_id`.
-
-```rust
-// services/analytics/database/migrations/2026_12_02_000001_create_mails_table.rs
-use laravel::db::AnyTransaction;
-
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
-    tx.schema()
-        .create("mails", |table| {
-            table.id();
-            table.big_integer("notification_id").unique();
-            table.big_integer("user_id").index();
-            table.string("kind");
-            table.timestamps();
-        })
-        .await
-}
-```
-
-```rust
-// services/analytics/src/models/mail.rs
-use laravel::model::model;
-use laravel::time::Timestamp;
-
-#[model(table = "mails")]
-pub struct Mail {
-    pub id: i64,
-    pub notification_id: i64,
-    pub user_id: i64,
-    pub kind: String,
-    pub created_at: Timestamp,
-    pub updated_at: Timestamp,
-}
-```
-
-Le nom de la table est écrit parce que Laravel Rust ne met pas `mail` au pluriel.
-
-```rust
-// services/analytics/src/handlers/record_mail.rs
-use common::notifications::events::MailSent;
-use laravel::model::create;
-use laravel_archipelago::stream::stream_handler;
-
-use crate::models::Mail;
-
-// une seconde livraison du même mail trouve sa ligne et n'en écrit pas d'autre
-#[stream_handler]
-pub async fn record_mail(event: MailSent) -> laravel::Result<()> {
-    Mail::first_or_create(
-        Mail::notification_id.eq(event.notification_id),
-        create!(Mail { notification_id: event.notification_id, user_id: event.user_id, kind: event.kind }),
-    )
-    .await?;
-
-    Ok(())
-}
-```
-
-`models/mod.rs` et `handlers/mod.rs` déclarent `mail` et `record_mail` à côté des précédents.
-
 ## analytics calcule ses statistiques par heure
 
-Les journaux grossissent à chaque événement ; une statistique ne se lit pas dedans. Une commande,
-`analytics:compute`, refait chaque heure d'hier et d'aujourd'hui depuis les journaux et l'écrit dans
-la table `datasets`, une ligne par heure. Calculé deux fois, un jour finit pareil.
+La commande `analytics:compute` recalcule les inscriptions d'hier et d'aujourd'hui depuis les dates
+de création de la copie des utilisateurs. La base regroupe les inscriptions par heure et calcule le total des utilisateurs ;
+la commande actualise les résultats dans `datasets`. Refaire le calcul remplace les mesures du
+passage précédent, sans les additionner de nouveau. Le contrôleur lit uniquement ces résultats.
 
 ```rust
 // services/analytics/database/migrations/2026_12_02_000002_create_datasets_table.rs
@@ -330,10 +210,9 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("datasets", |table| {
             table.id();
-            // une ligne par heure, avec toutes les mesures de cette heure
+            // One row per hour, containing that hour's measures.
             table.timestamp("bucket").unique();
             table.big_integer("signups_count").default(0);
-            table.big_integer("mails_sent_count").default(0);
             table.big_integer("users_total").default(0);
         })
         .await
@@ -345,64 +224,72 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
 use laravel::model::model;
 use laravel::time::Timestamp;
 
-// les chiffres d'une heure, calculés depuis les journaux par analytics:compute
+// Registration statistics are computed from the user copy.
 #[model]
 pub struct Dataset {
     pub id: i64,
     pub bucket: Timestamp,
     pub signups_count: i64,
-    pub mails_sent_count: i64,
     pub users_total: i64,
 }
 ```
 
 ```rust
 // services/analytics/src/actions/compute_datasets.rs
-use std::collections::BTreeMap;
+use laravel::db::{self, Driver, sqlx::AssertSqlSafe};
+use laravel::time::ToSpan;
 
-use laravel::db;
-use laravel::model::create;
-use laravel::time::Timestamp;
-
-use crate::models::{Dataset, Mail, Signup};
-
-const HOUR: i64 = 3600;
-const DAY: i64 = 24 * HOUR;
-
-// hier et aujourd'hui sont refaits depuis les journaux : un jour calculé deux fois finit pareil.
-// users_total compte les inscriptions jusqu'à la fin de l'heure
 pub async fn compute_datasets() -> laravel::Result<usize> {
-    let since = (laravel::now().timestamp().as_second().div_euclid(DAY) - 1) * DAY;
-    let since_at = Timestamp::from_second(since)?;
+    let today = laravel::now().in_tz("UTC")?.start_of_day()?;
+    let since = today.checked_sub(1.days())?.timestamp();
+    let until = today.checked_add(1.days())?.timestamp();
+    let connection = db::default_connection()?;
+    let (parameters, bucket) = match connection.driver() {
+        Driver::Postgres => (
+            "SELECT CAST($1 AS timestamptz) AT TIME ZONE 'UTC' AS since, \
+             CAST($2 AS timestamptz) AT TIME ZONE 'UTC' AS until",
+            "date_trunc('hour', created_at)",
+        ),
+        Driver::Sqlite => (
+            "SELECT ?1 AS since, ?2 AS until",
+            "strftime('%Y-%m-%dT%H:00:00.000000000+00:00', created_at)",
+        ),
+        driver => return Err(laravel::Error::msg(format!("the analytics example does not use {driver}"))),
+    };
+    let sql = format!(
+        "WITH parameters AS ({parameters}),
+         counts AS (
+             SELECT {bucket} AS bucket, count(*) AS signups_count
+             FROM iam_users CROSS JOIN parameters
+             WHERE created_at >= parameters.since AND created_at < parameters.until
+             GROUP BY 1
+         ),
+         buckets AS (
+             SELECT bucket FROM counts
+             UNION
+             SELECT bucket FROM datasets CROSS JOIN parameters
+             WHERE bucket >= parameters.since AND bucket < parameters.until
+         ),
+         computed AS (
+             SELECT buckets.bucket, coalesce(counts.signups_count, 0) AS signups_count,
+                 (SELECT count(*) FROM iam_users CROSS JOIN parameters WHERE created_at < parameters.since)
+                 + sum(coalesce(counts.signups_count, 0)) OVER (ORDER BY buckets.bucket) AS users_total
+             FROM buckets LEFT JOIN counts ON counts.bucket = buckets.bucket
+         )
+         INSERT INTO datasets (bucket, signups_count, users_total)
+         SELECT bucket, signups_count, users_total FROM computed WHERE true
+         ON CONFLICT (bucket) DO UPDATE SET
+             signups_count = excluded.signups_count,
+             users_total = excluded.users_total"
+    );
+    let written = connection
+        .query(AssertSqlSafe(sql))
+        .bind(since)
+        .bind(until)
+        .statement()
+        .await?;
 
-    let mut hours: BTreeMap<i64, (i64, i64)> = BTreeMap::new();
-    for signup in Signup::query().filter(Signup::created_at.ge(since_at)).get().await? {
-        hours.entry(signup.created_at.as_second().div_euclid(HOUR)).or_default().0 += 1;
-    }
-    for mail in Mail::query().filter(Mail::created_at.ge(since_at)).get().await? {
-        hours.entry(mail.created_at.as_second().div_euclid(HOUR)).or_default().1 += 1;
-    }
-    let mut total = i64::try_from(Signup::query().filter(Signup::created_at.lt(since_at)).count().await?)?;
-
-    db::transaction(async |_tx| {
-        Dataset::query().filter(Dataset::bucket.ge(since_at)).delete().await?;
-
-        for (hour, (signups, mails)) in &hours {
-            total += signups;
-            create!(Dataset {
-                bucket: Timestamp::from_second(hour * HOUR)?,
-                signups_count: *signups,
-                mails_sent_count: *mails,
-                users_total: total,
-            })
-            .await?;
-        }
-
-        Ok(())
-    })
-    .await?;
-
-    Ok(hours.len())
+    Ok(usize::try_from(written.rows_affected())?)
 }
 ```
 
@@ -420,7 +307,7 @@ use laravel::schedule::{self, Schedule};
 
 use crate::actions::compute_datasets;
 
-/// Rebuild the hourly datasets of yesterday and today from the journals.
+/// Recompute statistics from the user copy.
 #[command("analytics:compute")]
 pub async fn analytics_compute(console: &mut Console) -> laravel::Result<u8> {
     let buckets = compute_datasets().await?;
@@ -436,7 +323,7 @@ fn analytics_maintenance(schedule: &mut Schedule) {
 ```
 
 La planification tourne avec `./analytics schedule:run`, chaque minute (voir
-[déployer](/fr/run/deploying)). Le contrôleur ne lit que `datasets`, jamais les journaux, pour un
+[déployer](/fr/run/deploying)). Le contrôleur ne lit que les résultats dans `datasets` pour un
 utilisateur qui en a la [permission](/fr/talk/calls#analytics-verifie-l-identite-et-la-permission) :
 
 ```rust
@@ -452,7 +339,6 @@ use crate::policies::signup::SignupPolicy;
 pub struct Hour {
     pub hour: String,
     pub signups: i64,
-    pub mails: i64,
     pub users_total: i64,
 }
 
@@ -461,7 +347,7 @@ pub struct Metrics {
     pub hours: Vec<Hour>,
 }
 
-// ce que analytics:compute a écrit : les journaux ne sont jamais lus ici
+// The controller reads results prepared by analytics:compute.
 pub async fn show(user: Authenticated<UserShadow>) -> laravel::Result<Json<Metrics>> {
     user.authorize(SignupPolicy::view_any, ()).await?;
 
@@ -473,7 +359,6 @@ pub async fn show(user: Authenticated<UserShadow>) -> laravel::Result<Json<Metri
         .map(|dataset| Hour {
             hour: dataset.bucket.to_string(),
             signups: dataset.signups_count,
-            mails: dataset.mails_sent_count,
             users_total: dataset.users_total,
         })
         .collect();
@@ -483,7 +368,7 @@ pub async fn show(user: Authenticated<UserShadow>) -> laravel::Result<Json<Metri
 ```
 
 ```rust
-// services/analytics/src/http/handlers/mod.rs, avec les autres modules
+// services/analytics/src/http/handlers/mod.rs, alongside existing modules
 pub mod metrics;
 ```
 
@@ -494,28 +379,32 @@ pub mod metrics;
 Les événements sont lus par un processus à part, comme les jobs le sont par `queue:work` :
 
 ```shell
-# en développement
+# Development.
 laravel stream:consume
-# en production, avec le binaire du service
+# Production, using the service binary.
 ./analytics stream:consume
 ```
 
-Chaque service garde sa propre position dans le flux. Un service arrêté ou en retard reprend où il
-en était, sans retenir les autres. Ce que font plusieurs consommateurs d'un même service dépend du
-pilote : avec Redis, ils se partagent les événements et l'ordre n'est plus garanti.
+Avec Redis Streams, le transport utilise un groupe de lecture pour `analytics` et un autre pour
+`notifications`. Le consommateur d'`analytics` reprend à la position de son groupe après un arrêt,
+sans modifier celle de `notifications`. Plusieurs processus d'`analytics` se partagent les événements
+du même groupe. Pour conserver l'ordre entre ces processus, le réglage de
+[lecteur unique](/fr/reference/stream-redis#un-ou-plusieurs-lecteurs) réserve la lecture à un seul
+processus à la fois.
 
 ## Ce que le paquet garantit
 
-**Un événement part après le commit de la transaction, jamais si elle est annulée, et ne se perd
-pas.** C'est le rôle du publisher, choisi par `EVENT_STREAM_PUBLISHER_DRIVER`. Les données et
-l'événement doivent être écrits ensemble : sinon une inscription peut exister sans jamais être
-annoncée, ou être annoncée sans exister.
+**L'envoi commence après validation de la transaction.** Le publisher prend en charge les événements
+émis par l'action d'inscription. Le réglage `EVENT_STREAM_PUBLISHER_DRIVER` choisit ce composant :
+`outbox` conserve l'événement en base avant l'envoi ; `direct` prépare l'envoi en mémoire. Si la
+transaction est annulée, aucun des deux publishers n'envoie l'événement.
 
-**`outbox` (défaut)** suit le motif *transactional outbox* : `emit()` écrit l'événement dans la table
-`event_stream_publications` (l'outbox), dans la même transaction que les données, et le processus qui
-l'a écrit l'envoie juste après le commit, comme NServiceBus et Wolverine. La ligne ne dit que qui tient
-l'événement : tant que ce processus vit, il le renvoie lui-même ; s'il meurt, `stream:publish` le
-reprend.
+**`outbox` (défaut)** conserve l'événement dans la même transaction que l'utilisateur : c'est le
+principe de la boîte d'envoi transactionnelle. `emit()` ajoute la ligne à `event_stream_publications`.
+Après validation, le publisher du processus qui a reçu l'inscription tente l'envoi au transport.
+La ligne contient l'événement et la réservation de ce processus, avec une date d'expiration.
+Le publisher renouvelle cette réservation pendant ses tentatives. Après un arrêt du processus et
+l'expiration de la réservation, `stream:publish` reprend l'envoi.
 
 ```
 iam : transaction { INSERT users (Ada) ; INSERT event_stream_publications (Ada, tenue par iam) } → COMMIT
@@ -529,11 +418,13 @@ stream:publish : prend les lignes dont la tenue est finie, flux par flux, et les
   sans rien à reprendre, pause de EVENT_STREAM_PUBLISHER_OUTBOX_SLEEP_TIME (3 s)
 ```
 
-Un événement part donc juste après son commit, quelle que soit la base. Plusieurs `stream:publish`
-peuvent tourner, sur plusieurs machines : un seul reprend un flux donné à la fois. Celui qui le tient
-est noté dans la base de l'outbox (table `event_stream_publication_relays`), ou dans Redis avec
-`EVENT_STREAM_PUBLISHER_OUTBOX_RELAY_DRIVER=redis`. Un lot qui n'a pas de réponse du serveur en
-`EVENT_STREAM_PUBLISHER_OUTBOX_TIMEOUT` (30 s) compte comme raté.
+Le publisher tente donc l'envoi après validation, sans attendre la commande de reprise. Plusieurs
+processus `stream:publish` peuvent tourner sur plusieurs machines : une réservation désigne le
+processus autorisé à reprendre chaque flux. Le réglage `EVENT_STREAM_PUBLISHER_OUTBOX_RELAY_DRIVER`
+choisit le stockage de cette réservation : la table `event_stream_publication_relays` avec `database`
+par défaut, ou Redis avec `redis`. `EVENT_STREAM_PUBLISHER_OUTBOX_TIMEOUT` fixe l'attente de la
+réponse du transport pour un lot, à 30 s par défaut. Sans réponse dans ce délai, le publisher conserve
+les événements non confirmés pour une nouvelle tentative.
 
 L'ordre d'un flux est gardé dans un même processus : un événement raté retient ceux que ce processus a
 émis après lui. Deux processus qui émettent dans le même flux envoient chacun le leur.
@@ -557,23 +448,27 @@ Un autre publisher se branche par une bibliothèque : voir [écrire un pilote](/
 L'outbox ne garde que ce qui n'est pas encore parti : rien à nettoyer. Le paquet ne
 planifie [aucune commande](/fr/run/streams#planifier).
 
-**Traiter une seule fois, à la demande.** Le flux peut livrer deux fois le même événement après un
-arrêt. Un handler marqué `#[stream_handler(handle_once)]` ne le traite qu'une fois. Comment, cela
-dépend du consumer choisi par `EVENT_STREAM_CONSUMER_DRIVER` :
+**Mémoriser les traitements réussis.** Le flux peut livrer deux fois le même événement après un arrêt.
+Le consumer est le composant qui reçoit les événements et lance les handlers.
+`EVENT_STREAM_CONSUMER_DRIVER` choisit la réception `direct` par défaut, ou `inbox` avec stockage en
+base. Ces consumers mémorisent la réussite à des moments différents :
 
-- **`direct`** (le défaut) demande au transport, avant le handler, si celui-ci a déjà réussi sur cet
-  événement ; sinon il le lance, puis fait garder la réussite par le transport pendant 7 jours. Avec
-  Redis, c'est la clé `stream:{stream}:{service}:consumptions:{event_id}:{handler}`.
-- **`inbox`** écrit l'événement dans sa table à l'arrivée, et passe la ligne à faite dans la transaction
-  du handler : chaque handler n'est traité qu'une fois, sans marque.
+- **`direct`**, avec la marque `#[stream_handler(handle_once)]`, demande au transport si le handler a
+  déjà réussi pour cet événement. Sans réussite enregistrée, le consumer lance le handler puis
+  demande au transport de mémoriser le résultat. `EVENT_STREAM_CONSUMER_HANDLE_ONCE_TIME` fixe la
+  durée de conservation, à 7 jours par défaut. Avec Redis, la réussite est stockée sous la clé
+  `stream:{stream}:{service}:consumptions:{event_id}:{handler}`.
+- **`inbox`** écrit une ligne par événement et par handler à l'arrivée. Le consumer valide les
+  écritures du handler et l'état « traité » dans la même transaction. Une nouvelle livraison retrouve
+  la ligne déjà traitée, sans exiger la marque `handle_once`.
 
 ```
 consumer direct          handler send_welcome        transport Redis
  │── pull ────────────────────────────────────────────►│
  │◄── Ada ─────────────────────────────────────────────│
  │── was_handled(Ada, send_welcome) ──────────────────►│ non
- │── send_welcome(Ada) ──►│ mail envoyé
- │── record_handled(Ada, send_welcome, 7 jours) ──────►│
+ │── send_welcome(Ada) ──►│ mail mis en file
+ │── record_handled(Ada, send_welcome, durée réglée) ─►│
  │── acknowledge(Ada) ────────────────────────────────►│
 
 Ada revient, livrée une seconde fois
@@ -582,8 +477,7 @@ Ada revient, livrée une seconde fois
 
 C'est le cas de [`send_welcome`](/fr/talk/copies#notifications-ecrit-au-nouvel-inscrit) de `notifications` :
 sa table `notifications` accepte une seconde ligne pour Ada, et une seconde livraison enverrait un second
-mail. Avec la marque, la seconde livraison est écartée. `record_signup` n'en a pas besoin : sa table refuse
-une seconde ligne pour Ada.
+mail. Avec la marque, la seconde livraison est écartée.
 
 Avec `direct`, la réussite est gardée juste après le handler, hors de sa transaction : un arrêt entre
 la fin du handler et cette écriture laisse le handler repartir à la livraison suivante. Un handler sans
@@ -597,15 +491,17 @@ ont été émis. Entre deux demandes simultanées, rien n'est garanti.
 
 ## Les intercepteurs
 
-Un intercepteur entoure un événement à quatre moments : deux chez le service qui émet, deux chez celui
-qui reçoit. Chaque méthode fait passer la suite par `next.run()`, et peut agir avant et après.
+Un intercepteur ajoute un contrôle ou une mesure autour d'une étape. L'exemple `Timing` mesure le
+temps d'exécution de `send_welcome`. Les quatre méthodes ci-dessous correspondent à l'émission,
+à la publication, à la réception et à chaque essai d'un handler. `next.run()` exécute l'étape entourée :
+le code de l'intercepteur peut agir avant et après cet appel.
 
 ```
-iam                                                      analytics
- emit(Ada) ─► [emitting] ─► publisher                     consumer ─► [receiving] ─────────────────────┐
-                               │ outbox                     pull(Ada)                                   │
- stream:publish ─► [publishing] ─► transport ─► flux ───────►  ├─► [handling] ─► record_signup(Ada)    │
-                                                               └─► acknowledge(Ada) ◄───────────────────┘
+iam : UserRegistered                              notifications
+ emit ─► [emitting] ─► publisher                    consumer ─► [receiving] ──────────────────┐
+                               │ outbox                pull(UserRegistered)                       │
+ stream:publish ─► [publishing] ─► transport ─► flux ─► ├─► [handling] ─► send_welcome         │
+                                                       └─► acknowledge ◄────────────────────┘
 ```
 
 | Méthode | Chez qui | Autour de |
@@ -615,10 +511,10 @@ iam                                                      analytics
 | `receiving` | le récepteur | un événement, du `pull` à sa confirmation |
 | `handling` | le récepteur | chaque essai de chaque handler |
 
-`analytics` mesure le temps de chaque traitement, pour en suivre la moyenne :
+`notifications` mesure le temps de chaque traitement, pour en suivre la moyenne :
 
 ```rust
-// services/analytics/src/interceptors.rs
+// services/notifications/src/interceptors.rs
 use std::time::Instant;
 
 use laravel_archipelago::stream::{Envelope, HandleNext, StreamInterceptor};
@@ -645,7 +541,7 @@ impl StreamInterceptor for Timing {
 Pour tout le service, avec les intercepteurs des appels :
 
 ```rust
-// services/analytics/src/app.rs, avec l'intercepteur
+// services/notifications/src/app.rs, with the interceptor
 use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
 use laravel_archipelago::{ArchipelagoServiceProvider, WithInterceptors};
@@ -665,80 +561,35 @@ pub fn configure() -> ApplicationBuilder {
 }
 ```
 
-Pour un seul handler, le traitement seulement :
-`#[stream_handler(interceptors = [Timing])]`. Ceux du service tournent avant ceux du handler. Avec
-`tries`, `handling` tourne à chaque essai. Les intercepteurs tournent aussi avec
+Pour mesurer seulement `send_welcome`, la fonction porte la marque
+`#[stream_handler(interceptors = [Timing])]`. Les intercepteurs globaux entourent les intercepteurs
+déclarés sur la fonction. Si un essai échoue, l'interception `handling` est exécutée de nouveau à
+l'essai suivant. Les intercepteurs tournent aussi avec
 [le fake des tests](/fr/run/testing) : `emitting` et `publishing` à l'émission, `receiving` et
 `handling` avec `streams::receive`. `handle_once` n'est pas un intercepteur : le consumer s'en charge.
 
 ## Traiter en tâche de fond
 
-`stream:consume` traite les événements d'un flux l'un après l'autre : un handler long retient les
-suivants. Le handler peut confier son travail à la file du service, par un job de Laravel Rust :
+La fonction `send_welcome` utilise déjà la file de mails de Laravel Rust :
+[son code complet](/fr/talk/copies#notifications-ecrit-au-nouvel-inscrit) met le mail en file
+dans la transaction qui crée la notification. La mise en file est validée avec cette transaction ;
+un processus `queue:work` effectue ensuite l'envoi du mail.
 
-```rust
-// services/analytics/src/jobs/record_signup.rs
-use laravel::model::create;
-use laravel::queue::{Queueable, job};
-
-use crate::models::Signup;
-
-#[derive(Queueable)]
-pub struct RecordSignup {
-    pub user_id: i64,
-}
-
-#[job(tries = 3)]
-impl RecordSignup {
-    async fn handle(self) -> laravel::Result<()> {
-        Signup::first_or_create(Signup::user_id.eq(self.user_id), create!(Signup { .. })).await?;
-
-        Ok(())
-    }
-}
-```
-
-```rust
-// services/analytics/src/handlers/record_signup.rs, en tâche de fond
-use common::iam::events::UserRegistered;
-use laravel_archipelago::stream::stream_handler;
-
-use crate::jobs::RecordSignup;
-
-#[stream_handler]
-pub async fn record_signup(event: UserRegistered) -> laravel::Result<()> {
-    RecordSignup { user_id: event.user_id }.dispatch().await
-}
-```
-
-```
-consumer direct        handler record_signup      file de jobs         queue:work
- │── pull ─► Ada
- │── record_signup(Ada) ─►│── RecordSignup(Ada) ─►│
- │── acknowledge(Ada)     │                        │──────────────────►│ RecordSignup(Ada)
- │── pull ─► Bob, aussitôt
-```
-
-Le handler réussit dès que le job est en file : Ada est confirmée, et Bob passe. Le travail suit alors
-les règles de la file, pas celles du paquet : ses essais, son délai et `failed_jobs` viennent de
-`#[job]`, et `tries`, `on_failure` ou `handle_once` du handler ne le couvrent plus. Les jobs tournent
-dans le désordre : gardez dans le handler ce qui doit suivre l'ordre du flux. Un `queue:work` doit
-tourner. Le paquet n'a pas d'option `queued` : envoyer le job dans le handler montre ce qui quitte les
-règles du flux.
-
-Pour traiter plusieurs événements en même temps sans quitter ces règles, lancez plusieurs
-`stream:consume` du service : le transport leur répartit les événements, sans ordre entre eux.
+La réussite de `send_welcome` signifie que le mail a été mis en file, pas que le destinataire a reçu
+le mail. Après la mise en file, les erreurs d'envoi suivent les règles de la file Laravel Rust.
+Les essais du handler et sa protection `handle_once` concernent la préparation et la mise en file,
+pas l'exécution ultérieure du mail.
 
 ## Faire évoluer un événement
 
-Quand `iam` change la forme d'un événement, `analytics` n'est pas forcément redéployé, et le flux
-contient encore des événements écrits sous l'ancienne forme. La version dit à qui lit quelle forme il
-a devant lui.
+Quand `iam` renomme un champ d'événement, le flux contient encore les événements publiés avec
+l'ancien nom. Le numéro de version permet au code de réception de distinguer les deux contenus
+avant de lancer les fonctions de traitement.
 
 - **Vous ajoutez un champ facultatif.** Tout le monde sait encore lire l'événement : la version ne
   change pas.
 - **Vous renommez un champ, le retirez ou changez son sens.** Un service déjà déployé ne sait plus le
-  lire : passez à la version suivante et écrivez comment convertir l'ancienne forme.
+  lire : passez à la version suivante et écrivez comment convertir l'ancien contenu.
 
 Ici la version 2 renomme `id` en `user_id` :
 
@@ -754,7 +605,7 @@ pub struct UserRegistered {
     pub user_id: i64,
 }
 
-// la version 1 appelait ce champ `id`
+// Version 1 named this field `id`.
 fn upcast(from: u32, mut value: Value) -> Value {
     if from == 1
         && let Some(fields) = value.as_object_mut()
@@ -767,27 +618,82 @@ fn upcast(from: u32, mut value: Value) -> Value {
 }
 ```
 
-Vos fonctions ne reçoivent que la forme actuelle. Déployez les services qui écoutent avant `iam` :
+Vos fonctions de traitement reçoivent le contenu converti vers leur version. Déployez les services qui écoutent avant `iam` :
 un service qui reçoit une version plus récente que la sienne ne traite rien, et l'événement attend
 son déploiement.
 
 ## Choisir les destinataires
 
-Par défaut, tout service qui a une fonction pour l'événement le traite. Pour n'en viser que certains,
-par exemple lors d'une reprise, l'action d'`iam` remplace `emit` par `emit_to`. L'exemple ne le fait pas :
-`notifications` lit aussi `UserRegistered`, et `emit_to(["analytics"])` lui retirerait le mail de bienvenue.
-
-```rust
-// services/iam/src/actions/register_user.rs, la ligne de l'annonce
-        UserRegistered { user_id: user.id }.emit_to(["analytics"]).await?;
-```
+Par défaut, tout service qui a une fonction pour l'événement le traite. La méthode `emit_to` permet
+de fournir une liste de noms de services destinataires. Seules les fonctions de ces services
+reçoivent l'événement. Dans ce projet, `UserRegistered` est traité par `notifications` ; `analytics`
+utilise les annonces de copie des utilisateurs pour ses statistiques d'inscriptions.
 
 ## La trace d'une demande
 
-La trace d'une demande suit ses appels et ses événements jusqu'aux autres services, sans rien à
-écrire. Laravel Rust la fait passer d'une requête HTTP à l'autre ; le paquet la met dans les en-têtes
-de chaque enveloppe et de chaque appel, et la reprend à l'arrivée. L'inscription d'Ada, son mail de
-bienvenue et son comptage apparaissent ainsi dans une seule trace de votre outil de suivi.
+La trace d'une demande suit ses appels et ses événements jusqu'aux autres services quand Laravel Rust
+trace, c'est-à-dire quand son option `opentelemetry` est active et qu'une adresse d'envoi est réglée
+([traces de Laravel Rust](https://github.com/laravel/rust-framework/blob/0.x/docs/tracing.md)). Le
+paquet n'a pas d'option à activer et rien à écrire dans les services :
+
+- pour un appel, le client HTTP de Laravel Rust envoie `traceparent` en en-tête HTTP, et `rpc:serve`
+  le reprend ;
+- pour un événement, le paquet met `traceparent` dans les en-têtes de l'enveloppe au moment de
+  l'annonce, et le reprend avant chaque essai d'une fonction de traitement.
+
+L'inscription d'Ada chez `iam` et l'envoi de son mail de bienvenue par `notifications` apparaissent
+ainsi dans une seule trace de votre outil de suivi. Le format est celui de W3C Trace Context, que
+Laravel Rust utilise lui-même.
 
 Le format d'un événement sur le réseau est dans
 [Autres langages](/fr/talk/other-languages#un-evenement).
+
+## Transmettre le contexte
+
+Pendant l'inscription d'Ada, le middleware `set_locale` d'`iam` range sa langue dans le contexte
+Laravel : `context::add("locale", "fr")`. Chaque ligne de journal d'`iam` porte alors `locale=fr`.
+Quand `notifications` traite `iam.user.registered`, son contexte ne contient pas cette langue : le
+traitement s'exécute dans le contexte de `notifications`, pas dans celui de la requête d'`iam`.
+
+L'intercepteur `stream::PropagateContext`, fourni par le paquet, fait ce que Laravel fait pour un job
+mis en file : l'événement emporte les valeurs du contexte de celui qui l'annonce. À l'annonce,
+`PropagateContext` ajoute chaque valeur écrite avec `context::add` aux en-têtes de l'enveloppe, sous la
+clé `context.<nom>`. Avant chaque essai d'une fonction de traitement, il range ces valeurs dans le
+contexte du service qui reçoit.
+
+```
+iam                                        notifications
+context::add("locale", "fr")
+UserRegistered { user_id: 42 }.emit()
+  PropagateContext, à l'annonce ─────────▶ PropagateContext, avant send_welcome
+  "headers": {                               context::add("locale", "fr")
+    "context.locale": "\"fr\"" }             send_welcome : context::get("locale") vaut "fr"
+                                             journaux de notifications : locale=fr
+```
+
+Les valeurs écrites avec `context::add_hidden` restent dans le service. `PropagateContext` n'est pas
+actif par défaut : activez-le pour tout le service, chez celui qui annonce comme chez celui qui
+reçoit.
+
+```rust
+// services/iam/src/app.rs and services/notifications/src/app.rs, interceptors
+use laravel::Application;
+use laravel::foundation::ApplicationBuilder;
+use laravel_archipelago::stream::PropagateContext;
+use laravel_archipelago::{ArchipelagoServiceProvider, WithInterceptors};
+
+pub fn configure() -> ApplicationBuilder {
+    Application::configure()
+        .with_providers(|providers| {
+            providers.add(ArchipelagoServiceProvider);
+        })
+        .with_interceptors(|interceptors| {
+            interceptors.stream(|stream| {
+                stream.append(PropagateContext);
+            });
+        })
+}
+```
+
+Pour les appels, l'intercepteur `rpc::PropagateContext` fait la même chose
+([transmettre le contexte d'un appel](/fr/talk/calls#transmettre-le-contexte)).

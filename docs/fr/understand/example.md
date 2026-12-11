@@ -3,13 +3,14 @@
 À la fin de cette page, vous connaissez le projet que toute la documentation construit : ses quatre
 applications, ce qu'elles se disent et où vit leur code.
 
-Son code est dans le dossier `examples/` du dépôt, et les tests de chaque service passent. Les pages
-suivantes en montrent les fichiers.
+Le code est dans le dossier `examples/` du dépôt. Les pages suivantes montrent les fichiers de chaque
+application et les tests associés.
 
 ## Ce qui circule
 
-Quatre parcours, chacun lu de haut en bas. Une colonne est une application, et le `flux` est le
-Redis où passent les événements.
+Les schémas suivants présentent les échanges entre applications. Les pages consacrées aux appels,
+aux événements et aux copies détaillent ensuite les fonctions et les transports responsables de
+chaque échange.
 
 ### Se connecter
 
@@ -30,9 +31,9 @@ jeton.
 
 ### Appeler `analytics` avec le jeton
 
-La passerelle demande à `iam` à qui est le jeton, puis transmet la demande à `analytics` avec un
-en-tête `X-Identity` qu'elle signe. `analytics` demande à `iam` les permissions d'Ada avant de
-répondre.
+Le greffon d'authentification de la passerelle demande à `iam` quel utilisateur possède le jeton.
+Le greffon signe ensuite l'en-tête `X-Identity` transmis à `analytics`. La politique de lecture des
+statistiques demande les permissions d'Ada à `iam` avant d'autoriser la réponse.
 
 ```
        client            passerelle              iam              analytics
@@ -50,24 +51,22 @@ répondre.
 
 ### Une inscription
 
-`iam` écrit l'utilisateur et annonce `UserRegistered` dans la même transaction. `notifications`
-envoie le mail de bienvenue et annonce `MailSent`. `analytics` garde une ligne pour l'inscription
-et une pour le mail, puis calcule ses statistiques chaque heure depuis ses lignes.
+L'action d'inscription d'`iam` écrit l'utilisateur et émet `UserRegistered` dans la même transaction.
+Dans `notifications`, `send_welcome` met le mail de bienvenue en file. La commande `analytics:compute`
+calcule les inscriptions par heure depuis les dates de création de la copie des utilisateurs.
 
 ```
          iam                flux            notifications         analytics
           │                   │                   │                   │
           │─ UserRegistered ─►│                   │                   │
           │                   │─ UserRegistered ─►│                   │
-          │                   │◄─── MailSent ─────│                   │
-          │                   │─────────── UserRegistered ───────────►│
-          │                   │────────────── MailSent ──────────────►│
           │                   │                   │                   │
 ```
 
 ### Un utilisateur modifié
 
-`iam` annonce le changement, et chaque service qui garde une copie des utilisateurs la met à jour.
+Quand le modèle `User` change chez `iam`, le paquet annonce les nouvelles valeurs des champs partagés.
+Le traitement des copies applique cette annonce à la table locale de `notifications` et d'`analytics`.
 
 ```
          iam                flux            notifications         analytics
@@ -80,12 +79,15 @@ et une pour le mail, puis calcule ses statistiques chaque heure depuis ses ligne
 
 ## Qui fait quoi
 
-| Application | Possède | Demande ou écoute |
-|---|---|---|
-| passerelle | rien | `FindUserByToken` |
-| `iam` | les utilisateurs, leurs rôles et leurs jetons | rien |
-| `notifications` | les notifications | `UserRegistered`, copie des utilisateurs ; annonce `MailSent` |
-| `analytics` | une ligne par inscription et par mail, et leurs statistiques par heure | `Grants`, `UserRegistered`, `MailSent`, copie des utilisateurs |
+| Application | Données propres | Appels envoyés | Événements traités |
+|---|---|---|---|
+| passerelle | aucune | `FindUserByToken` | aucun |
+| `iam` | utilisateurs, rôles, jetons | aucun | aucun événement métier |
+| `notifications` | notifications | aucun | `UserRegistered` |
+| `analytics` | statistiques | `Grants` | aucun événement métier |
+
+`notifications` et `analytics` gardent aussi la copie des utilisateurs. Le paquet traite les annonces
+nécessaires à cette copie dans chaque application.
 
 La passerelle est la seule porte d'entrée. Elle vérifie le jeton du client une fois, puis transmet à
 chaque service un en-tête `X-Identity` qu'elle signe. Les services ne lisent jamais le jeton, et les
