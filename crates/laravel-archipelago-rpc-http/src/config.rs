@@ -11,6 +11,8 @@ pub struct RpcHttp {
     pub secret: String,
     #[env("RPC_HTTP_PATH", default = "{service}/rpc/{version}/{message}")]
     pub path: String,
+    #[env("RPC_HTTP_HOST")]
+    pub host: Option<String>,
     #[env("RPC_HTTP_PORT")]
     pub port: Option<NonZeroU16>,
     #[env("RPC_HTTP_SIGNATURE_TTL", seconds, default = 30)]

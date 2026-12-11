@@ -90,8 +90,8 @@ consumer and the transport.
 ## Calls
 
 `rpc:serve` comes from `laravel-archipelago-rpc-http`. This command is needed to receive internal
-calls: set their port with `RPC_HTTP_PORT` and run an `rpc:serve` process. The listening address is set
-with `SERVER_HOST` when this process starts; this address can differ from the usual server's address.
+calls: set their port with `RPC_HTTP_PORT` and run an `rpc:serve` process. Its listening address
+is set with `RPC_HTTP_HOST`, and is the web server's, `SERVER_HOST`, when this setting is missing.
 Without `RPC_HTTP_PORT`, the command refuses to start; the web server never receives the calls in its
 place. See [the internal call server](/en/reference/rpc-http#the-internal-call-server).
 

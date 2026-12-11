@@ -37,6 +37,7 @@ fn command() -> Command {
         ("APP_URL", "http://127.0.0.1"),
         ("APP_DEBUG", "true"),
     ]);
+    command.env_remove("RPC_HTTP_HOST");
     command.env_remove("RPC_HTTP_PORT");
     command.env_remove("RPC_HTTP_PATH");
     command
@@ -122,6 +123,8 @@ async fn only_the_rpc_process_accepts_signed_calls() -> laravel::Result<()> {
     let api = start(api, api_port);
     let mut rpc = command();
     rpc.arg("rpc:serve")
+        .env("SERVER_HOST", "192.0.2.1")
+        .env("RPC_HTTP_HOST", "127.0.0.1")
         .env("SERVER_PORT", api_port.to_string())
         .env("RPC_HTTP_PORT", rpc_port.to_string())
         .env("RPC_HTTP_PATH", path);

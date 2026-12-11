@@ -655,14 +655,13 @@ context := map[string]string{"call-id": id, "context.locale": string(locale)}
 
 ## En production
 
-Laravel Rust ne répond en production qu'à l'hôte de son `APP_URL` et à ses sous-domaines. Si
-`analytics` joint `iam` par un nom interne, `iam` doit l'autoriser, sinon chaque appel reçoit un 400.
-La liste remplace celle par défaut : gardez-y l'hôte d'`APP_URL`. À ajouter à `configure()` :
+`iam` reçoit les appels sur `RPC_HTTP_HOST` et `RPC_HTTP_PORT`, séparés de l'adresse de son serveur
+web : placez `RPC_HTTP_HOST` sur l'interface du réseau interne
+([le serveur des appels internes](/fr/reference/rpc-http#serveur-des-appels-internes)).
+`analytics` règle alors `IAM_HOST` avec l'adresse interne d'`iam`, comme `http://10.0.0.5:9001`.
 
-```rust
-.with_middleware(|middleware, _| {
-    middleware.trust_hosts(["iam.example.com", "iam.svc"]);
-})
-```
+En production, le serveur web de Laravel Rust refuse une requête dont l'en-tête `Host` n'est pas
+l'hôte de son `APP_URL`. Le serveur d'appels ne lit pas cet en-tête : seule la signature décide si un
+appel est accepté.
 
 Le format exact d'un appel est dans [Appels en HTTP](/fr/reference/rpc-http#sur-le-fil).

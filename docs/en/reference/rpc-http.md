@@ -14,6 +14,7 @@ laravel-archipelago-rpc-http = "0.3"
 |---|---|---|
 | `RPC_SECRET` | required | signs each call |
 | `RPC_HTTP_PATH` | `{service}/rpc/{version}/{message}` | a message's address |
+| `RPC_HTTP_HOST` | the value of `SERVER_HOST` | address `rpc:serve` listens on |
 | `RPC_HTTP_PORT` | empty | port required to start receiving with `rpc:serve` |
 | `RPC_HTTP_SIGNATURE_TTL` | 30 s | largest accepted gap between the signed timestamp and the time of receipt |
 
@@ -47,12 +48,20 @@ internal server itself; the service's entry point keeps `app::configure().run()`
 ./iam rpc:serve
 ```
 
-Each process reads its own value of `SERVER_HOST`, the Laravel Rust setting for the listening address.
-You can give the `rpc:serve` process the address of the internal network interface and the usual
-server another address. The same setting name doesn't force the same value: give the address when
-starting each process. Without a value of its own, a process takes the shared configuration. Access
-through a restricted network also depends on how the machine or the container is connected to that
-network.
+The web server listens on `SERVER_HOST` and `SERVER_PORT`, Laravel Rust's settings; the call server
+listens on `RPC_HTTP_HOST` and `RPC_HTTP_PORT`. To put calls on an internal network, give
+`RPC_HTTP_HOST` the address of that network's interface, for example:
+
+```ini
+# services/iam/.env
+SERVER_HOST=0.0.0.0
+SERVER_PORT=8001
+RPC_HTTP_HOST=10.0.0.5
+RPC_HTTP_PORT=9001
+```
+
+Without `RPC_HTTP_HOST`, the call server listens on the same address as the web server. Access through
+a restricted network also depends on how the machine or the container is connected to that network.
 
 `rpc:serve` serves only the internal call route, from the application of the service running the
 command, as Laravel Rust's `reverb:start` serves its own routes. The call server takes neither the

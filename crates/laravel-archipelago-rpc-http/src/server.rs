@@ -48,15 +48,15 @@ async fn answer(
     .await
 }
 
-/// Answer signed HTTP calls on RPC_HTTP_PORT, without the application's routes.
+/// Answer signed HTTP calls on RPC_HTTP_HOST and RPC_HTTP_PORT, without the application's routes.
 #[command("rpc:serve", long_running)]
 pub async fn rpc_serve(app: &Application, console: &mut Console) -> laravel::Result<()> {
-    let port = app
-        .config()
-        .section::<RpcHttp>()
+    let config = app.config();
+    let rpc = config.section::<RpcHttp>();
+    let port = rpc
         .port
         .ok_or_else(|| laravel::Error::msg("rpc:serve requires RPC_HTTP_PORT"))?;
-    let host = app.config().server.host.clone();
+    let host = rpc.host.clone().unwrap_or_else(|| config.server.host.clone());
     let listener = tokio::net::TcpListener::bind((host.as_str(), port.get())).await?;
     console.info(format!("RPC server running at `http://{}`. Press Ctrl+C to stop.", listener.local_addr()?));
 

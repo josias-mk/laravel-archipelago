@@ -34,11 +34,10 @@ Les migrations passent avant le démarrage : `./notifications migrate --force`.
 
 - Seule la passerelle est exposée au public.
 - Les adresses `/{service}/rpc/…` ne passent jamais par elle.
-- Lancez `rpc:serve` pour recevoir les appels signés, sur le port fixé par `RPC_HTTP_PORT`.
-  Le serveur web refuse toujours les appels internes ; le serveur d'appels refuse les routes
-  applicatives. Réservez l'accès au port d'appels au réseau interne
+- Lancez `rpc:serve` pour recevoir les appels signés. Il écoute sur `RPC_HTTP_HOST` et
+  `RPC_HTTP_PORT` : donnez à `RPC_HTTP_HOST` l'adresse de l'interface du réseau interne. Le serveur
+  web refuse toujours les appels internes ; le serveur d'appels refuse les routes applicatives
   ([configuration du serveur](/fr/reference/rpc-http#serveur-des-appels-internes)).
-- En production, autorisez les noms d'hôte internes ([voir](/fr/talk/calls#en-production)).
 
 ## Plusieurs instances
 

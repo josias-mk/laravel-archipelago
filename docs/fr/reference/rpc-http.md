@@ -14,6 +14,7 @@ laravel-archipelago-rpc-http = "0.3"
 |---|---|---|
 | `RPC_SECRET` | obligatoire | signe chaque appel |
 | `RPC_HTTP_PATH` | `{service}/rpc/{version}/{message}` | adresse d'un message |
+| `RPC_HTTP_HOST` | la valeur de `SERVER_HOST` | adresse sur laquelle `rpc:serve` écoute |
 | `RPC_HTTP_PORT` | vide | port obligatoire pour démarrer la réception avec `rpc:serve` |
 | `RPC_HTTP_SIGNATURE_TTL` | 30 s | écart maximal accepté entre l'horodatage signé et l'heure de réception |
 
@@ -48,12 +49,20 @@ elle-même le serveur interne ; le point d'entrée du service conserve `app::con
 ./iam rpc:serve
 ```
 
-Chaque processus lit sa propre valeur de `SERVER_HOST`, le réglage Laravel Rust de l'adresse
-d'écoute. Vous pouvez donner au processus `rpc:serve` l'adresse de l'interface réseau interne et
-au serveur habituel une autre adresse. Le même nom de réglage n'impose pas la même valeur :
-fournissez l'adresse au lancement de chaque processus. Sans valeur propre au processus, Laravel
-Rust reprend la configuration commune. L'accès par un réseau réservé dépend aussi du raccordement
-de la machine ou du conteneur à ce réseau.
+Le serveur web écoute sur `SERVER_HOST` et `SERVER_PORT`, les réglages de Laravel Rust ; le serveur
+d'appels écoute sur `RPC_HTTP_HOST` et `RPC_HTTP_PORT`. Pour placer les appels sur un réseau interne,
+donnez à `RPC_HTTP_HOST` l'adresse de l'interface de ce réseau, par exemple :
+
+```ini
+# services/iam/.env
+SERVER_HOST=0.0.0.0
+SERVER_PORT=8001
+RPC_HTTP_HOST=10.0.0.5
+RPC_HTTP_PORT=9001
+```
+
+Sans `RPC_HTTP_HOST`, le serveur d'appels écoute sur la même adresse que le serveur web. L'accès par
+un réseau réservé dépend aussi du raccordement de la machine ou du conteneur à ce réseau.
 
 `rpc:serve` sert la seule route des appels internes, depuis l'application du service qui exécute
 la commande, comme `reverb:start` de Laravel Rust sert ses propres routes. Le serveur d'appels ne

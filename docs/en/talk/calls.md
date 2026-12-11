@@ -653,14 +653,13 @@ context := map[string]string{"call-id": id, "context.locale": string(locale)}
 
 ## In production
 
-In production, Laravel Rust only answers the host of its `APP_URL` and its subdomains. If `analytics`
-reaches `iam` by an internal name, `iam` must allow it, otherwise every call gets a 400. The list
-replaces the default one: keep the host of `APP_URL` in it. To add to `configure()`:
+`iam` receives calls on `RPC_HTTP_HOST` and `RPC_HTTP_PORT`, separate from its web server's address:
+put `RPC_HTTP_HOST` on the internal network's interface
+([the internal call server](/en/reference/rpc-http#the-internal-call-server)). `analytics` then sets
+`IAM_HOST` to `iam`'s internal address, such as `http://10.0.0.5:9001`.
 
-```rust
-.with_middleware(|middleware, _| {
-    middleware.trust_hosts(["iam.example.com", "iam.svc"]);
-})
-```
+In production, Laravel Rust's web server refuses a request whose `Host` header isn't the host of its
+`APP_URL`. The call server doesn't read this header: only the signature decides whether a call is
+accepted.
 
 The exact format of a call is in [Calls over HTTP](/en/reference/rpc-http#on-the-wire).

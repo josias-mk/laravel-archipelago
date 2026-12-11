@@ -94,8 +94,8 @@ entre la commande, le consumer et le transport.
 
 `rpc:serve` vient de `laravel-archipelago-rpc-http`. Cette commande est nécessaire pour recevoir les
 appels internes : fixez leur port avec `RPC_HTTP_PORT` et lancez un processus `rpc:serve`.
-L'adresse d'écoute se règle avec `SERVER_HOST` au lancement de ce processus ; cette adresse peut
-différer de l'adresse du serveur habituel. Sans `RPC_HTTP_PORT`, la commande refuse de démarrer ;
+Son adresse d'écoute se règle avec `RPC_HTTP_HOST`, et vaut celle du serveur web, `SERVER_HOST`,
+quand ce réglage manque. Sans `RPC_HTTP_PORT`, la commande refuse de démarrer ;
 le serveur web ne reçoit jamais les appels à sa place. Voir
 [le serveur des appels internes](/fr/reference/rpc-http#serveur-des-appels-internes).
 

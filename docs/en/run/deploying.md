@@ -33,10 +33,10 @@ Migrations run before startup: `./notifications migrate --force`.
 
 - Only the gateway is exposed to the public.
 - The `/{service}/rpc/…` addresses never go through it.
-- Run `rpc:serve` to receive signed calls, on the port set by `RPC_HTTP_PORT`. The web server always
-  refuses internal calls; the call server refuses application routes. Restrict access to the call port
-  to the internal network ([server configuration](/en/reference/rpc-http#the-internal-call-server)).
-- In production, allow the internal host names ([see](/en/talk/calls#in-production)).
+- Run `rpc:serve` to receive signed calls. It listens on `RPC_HTTP_HOST` and `RPC_HTTP_PORT`: give
+  `RPC_HTTP_HOST` the address of the internal network's interface. The web server always refuses
+  internal calls; the call server refuses application routes
+  ([server configuration](/en/reference/rpc-http#the-internal-call-server)).
 
 ## Several instances
 
