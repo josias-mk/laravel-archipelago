@@ -14,3 +14,6 @@ laravel-rust = { version = "0.1.5", default-features = false }
 laravel-archipelago = { path = "../../crates/laravel-archipelago" }
 laravel-archipelago-rpc-http = { path = "../../crates/laravel-archipelago-rpc-http" }
 serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

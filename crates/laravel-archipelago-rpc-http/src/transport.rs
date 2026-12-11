@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use crate::breaker::Breaker;
 use crate::config::RpcHttp;
+use crate::receive::ANSWER_HEADER;
 use crate::signature::sign;
 
 pub struct HttpTransport {
@@ -80,6 +81,13 @@ impl RpcTransport for HttpTransport {
             self.breaker.succeeded(&call.service);
         }
 
+        if (response.successful() || response.status() == 404) && response.header(ANSWER_HEADER).is_none() {
+            return Err(laravel::Error::msg(format!(
+                "{host}{path} answered {} without being an Archipelago receiver: check the address of {}",
+                response.status(),
+                call.service
+            )));
+        }
         if response.status() == 404 {
             return Ok(None);
         }

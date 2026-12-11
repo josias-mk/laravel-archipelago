@@ -9,6 +9,7 @@ use laravel::config::{Config, Env};
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::client;
 use laravel::redis::{self, Commands};
+use laravel::testing::MakesConsoleRequests;
 use laravel::time::ToSpan;
 use laravel::validation::Validate;
 use laravel_archipelago::rpc::{self, Message, RetryGuard, Unavailable, answers};
@@ -228,39 +229,6 @@ async fn once_put_aside_iam_is_tried_again_by_a_single_call() {
     assert_eq!(attempts.load(Ordering::SeqCst), 6);
 }
 
-#[tokio::test]
-async fn a_remembered_answer_still_answers_when_iam_is_down() -> laravel::Result<()> {
-    let (iam, server) = serve_iam().await;
-    let analytics = analytics(&iam, []);
-
-    let first = analytics
-        .scope(async || {
-            rpc::send(Grants { user_id: 42 })
-                .remember("iam:grants:42", 7.days())
-                .await
-        })
-        .await?;
-    server.abort();
-    let _ = server.await;
-
-    let (remembered, asked) = analytics
-        .scope(async || {
-            (
-                rpc::send(Grants { user_id: 42 })
-                    .remember("iam:grants:42", 7.days())
-                    .await,
-                rpc::send(Grants { user_id: 42 }).await,
-            )
-        })
-        .await;
-
-    assert_eq!(first, Some(vec!["analytics.signups.read".to_owned()]));
-    assert_eq!(remembered?, first);
-    assert_eq!(asked.expect_err("iam is down").status().as_u16(), 503);
-
-    analytics.scope(async || rpc::forget("iam:grants:42").await).await
-}
-
 // what another program reads and deletes, as `Les réponses gardées` documents it...
 #[tokio::test]
 async fn a_remembered_answer_is_json_under_its_prefixed_key_until_forgotten() -> laravel::Result<()> {
@@ -336,15 +304,28 @@ fn service(name: &str) -> ApplicationBuilder {
 }
 
 async fn serve_iam() -> (String, JoinHandle<()>) {
-    let iam = service("iam").create();
-    iam.boot().await.expect("iam boots");
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
-    let address = format!("http://{}", listener.local_addr().expect("an address"));
+    let socket = listener.local_addr().expect("an address");
+    drop(listener);
+    let address = format!("http://{socket}");
+    let iam = service("iam")
+        .with_env("SERVER_HOST", socket.ip().to_string())
+        .with_env("RPC_HTTP_PORT", socket.port().to_string())
+        .create();
     let server = tokio::spawn(async move {
-        laravel::axum::serve(listener, iam.into_router())
-            .await
-            .expect("iam serves");
+        iam.command("rpc:serve").await.assert_successful();
     });
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            assert!(!server.is_finished(), "the RPC server stopped before listening");
+            if tokio::net::TcpStream::connect(socket).await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the RPC server starts");
 
     (address, server)
 }

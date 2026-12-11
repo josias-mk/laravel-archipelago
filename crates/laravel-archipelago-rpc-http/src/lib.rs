@@ -2,6 +2,7 @@ mod breaker;
 mod config;
 mod provider;
 mod receive;
+mod server;
 mod signature;
 mod transport;
 

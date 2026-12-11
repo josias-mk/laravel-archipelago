@@ -4,7 +4,6 @@ use laravel::foundation::ServiceProvider;
 use laravel_archipelago::Archipelago;
 
 use crate::config::RpcHttp;
-use crate::receive::receive;
 use crate::transport::HttpTransport;
 
 pub struct RpcHttpServiceProvider;
@@ -15,14 +14,7 @@ impl ServiceProvider for RpcHttpServiceProvider {
     }
 
     fn register(&self, app: &mut Registrar) {
-        let service = &app.config().section::<Archipelago>().name;
-        let path = app
-            .config()
-            .section::<RpcHttp>()
-            .path(service, "{version}", "{message}");
-        app.routing().routes(move |route| {
-            route.post(&path, receive);
-        });
+        app.discover(env!("CARGO_CRATE_NAME"));
     }
 
     // a signature stays accepted RPC_HTTP_SIGNATURE_TTL before and after its time: RetryGuard must remember a

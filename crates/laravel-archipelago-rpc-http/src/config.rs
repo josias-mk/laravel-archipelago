@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::num::NonZeroU16;
 
 use laravel::config::Section;
 use laravel::time::ExactDuration;
@@ -10,6 +11,8 @@ pub struct RpcHttp {
     pub secret: String,
     #[env("RPC_HTTP_PATH", default = "{service}/rpc/{version}/{message}")]
     pub path: String,
+    #[env("RPC_HTTP_PORT")]
+    pub port: Option<NonZeroU16>,
     #[env("RPC_HTTP_SIGNATURE_TTL", seconds, default = 30)]
     pub signature_ttl: ExactDuration,
     hosts: BTreeMap<String, String>,
