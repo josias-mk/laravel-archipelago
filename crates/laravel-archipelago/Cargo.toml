@@ -24,10 +24,17 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 uuid.workspace = true
+# the W3C trace Laravel Rust follows, carried by calls and events when Laravel Rust traces
+opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"] }
+tracing = "0.1"
+tracing-opentelemetry = { version = "0.34", default-features = false }
 
 [dev-dependencies]
 laravel-archipelago = { path = ".", features = ["database"] }
-laravel-rust = { workspace = true, features = ["database-sqlite", "database-postgres", "database-mysql", "redis"] }
+laravel-rust = { workspace = true, features = ["database-sqlite", "database-postgres", "database-mysql", "redis", "opentelemetry"] }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace", "testing"] }
+tracing = "0.1"
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

@@ -25,7 +25,9 @@ pub use laravel_archipelago_macros::{Event, stream_handler};
 
 pub use self::consumer::Consumer;
 pub use self::handlers::{HandlerOptions, OnHandleFailure};
-pub use self::interceptors::{EmitNext, HandleNext, PublishNext, ReceiveNext, StreamInterceptor, StreamInterceptors};
+pub use self::interceptors::{
+    EmitNext, HandleNext, PropagateContext, PublishNext, ReceiveNext, StreamInterceptor, StreamInterceptors,
+};
 pub use self::publishers::{Publisher, send};
 pub use self::reader::{Liveness, Reader};
 pub use self::declaration::Stream;

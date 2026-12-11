@@ -9,8 +9,8 @@ use laravel::db;
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
 use laravel_archipelago::stream::{
-    EmitNext, Envelope, Event, HandleNext, Hold, OnHandleFailure, PublishNext, Published, Pulled, Reader,
-    ReceiveNext, Stream, StreamInterceptor, StreamTransport, stream_handler,
+    EmitNext, Envelope, Event, HandleNext, Hold, OnHandleFailure, PropagateContext, PublishNext, Published, Pulled,
+    Reader, ReceiveNext, Stream, StreamInterceptor, StreamTransport, stream_handler,
 };
 use laravel_archipelago::testing::streams;
 use laravel_archipelago::{Archipelago, ArchipelagoServiceProvider, WithInterceptors};
@@ -187,6 +187,33 @@ pub struct UserCopied {
     pub user_id: i64,
 }
 
+// what a welcome handler saw of the locale set during the request that registered the user
+#[derive(Default)]
+pub struct Locales(Mutex<Vec<Option<String>>>);
+
+#[derive(Debug, Clone, Event, Serialize, Deserialize)]
+#[event(name = "iam.user.welcomed")]
+pub struct UserWelcomed {
+    pub user_id: i64,
+}
+
+#[stream_handler]
+pub async fn note_locale(_event: UserWelcomed, locales: Inject<Locales>) -> laravel::Result<()> {
+    locales.0.lock().expect("locales").push(laravel::context::get::<String>("locale"));
+
+    Ok(())
+}
+
+fn propagating(name: &str) -> Application {
+    service(name)
+        .with_interceptors(|interceptors| {
+            interceptors.stream(|stream| {
+                stream.append(PropagateContext);
+            });
+        })
+        .create()
+}
+
 fn service(name: &str) -> ApplicationBuilder {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
@@ -209,6 +236,7 @@ fn service(name: &str) -> ApplicationBuilder {
             app.instance(Erasures::default());
             app.instance(Mails::default());
             app.instance(Moments::default());
+            app.instance(Locales::default());
         })
 }
 
@@ -988,6 +1016,48 @@ async fn an_export_trims_only_what_it_exported(app: Application) -> laravel::Res
     app.command("stream:replay")
         .await
         .assert_error_output_contains("1 events replayed");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_locale_of_ada_s_registration_reaches_the_handler_of_the_receiving_service() -> laravel::Result<()> {
+    let iam = propagating("iam");
+    let envelope = iam
+        .scope(async || -> laravel::Result<Envelope> {
+            let streams = streams::fake().await;
+            laravel::context::add("locale", "fr");
+            UserWelcomed { user_id: 42 }.emit().await?;
+
+            Ok(streams.envelopes().remove(0))
+        })
+        .await?;
+    assert_eq!(envelope.headers.get("context.locale").map(String::as_str), Some("\"fr\""));
+
+    let notifications = propagating("notifications");
+    notifications.scope(async || streams::receive(&envelope).await).await?;
+    let locales = notifications.resolve::<Locales>().await;
+    assert_eq!(*locales.0.lock().expect("locales"), [Some("fr".to_owned())]);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn without_propagate_context_the_event_carries_no_context() -> laravel::Result<()> {
+    let iam = service("iam").create();
+    let envelope = iam
+        .scope(async || -> laravel::Result<Envelope> {
+            let streams = streams::fake().await;
+            laravel::context::add("locale", "fr");
+            UserWelcomed { user_id: 42 }.emit().await?;
+
+            Ok(streams.envelopes().remove(0))
+        })
+        .await?;
+
+    assert!(!envelope.headers.contains_key("context.locale"));
+    // no trace in progress: nothing to carry
+    assert!(!envelope.headers.contains_key("traceparent"), "{:?}", envelope.headers);
 
     Ok(())
 }

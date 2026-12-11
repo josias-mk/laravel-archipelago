@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
+use tracing::Instrument;
 
 use crate::Archipelago;
 use crate::stream::drivers::AnyStreamTransport;
@@ -71,6 +72,18 @@ impl Handler {
         let handler = self.0;
         let last = || -> BoxFuture<'_, laravel::Result<()>> { Box::pin(handlers::run(handler, envelope, service)) };
 
-        HandleNext::new(envelope, self.name(), &around, &last).run().await
+        let span = tracing::info_span!(
+            "event",
+            otel.kind = "consumer",
+            event.name = %envelope.name,
+            event.id = %envelope.id,
+            handler = self.name()
+        );
+        crate::propagation::continue_trace(
+            &span,
+            envelope.headers.iter().map(|(name, value)| (name.as_str(), value.as_str())),
+        );
+
+        HandleNext::new(envelope, self.name(), &around, &last).run().instrument(span).await
     }
 }

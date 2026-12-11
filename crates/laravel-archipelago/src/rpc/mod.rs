@@ -16,7 +16,7 @@ use serde_json::Value;
 pub use laravel_archipelago_macros::{Message, answers};
 
 pub use self::answers::answer;
-pub use self::interceptors::{Next, RetryGuard, RpcInterceptor, RpcInterceptors};
+pub use self::interceptors::{Next, PropagateContext, RetryGuard, RpcInterceptor, RpcInterceptors};
 pub use self::pending::PendingCall;
 
 #[doc(hidden)]

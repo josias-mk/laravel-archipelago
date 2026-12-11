@@ -155,6 +155,24 @@ impl<'a> HandleNext<'a> {
     }
 }
 
+// Carries the emitter's context values to the handlers of the services that receive the event, as a queued job keeps
+// the values of the code that dispatched it.
+pub struct PropagateContext;
+
+impl StreamInterceptor for PropagateContext {
+    async fn emitting(&self, mut envelope: Envelope, next: EmitNext<'_>) -> laravel::Result<()> {
+        envelope.headers.extend(crate::propagation::context_headers());
+
+        next.run(envelope).await
+    }
+
+    async fn handling(&self, envelope: &Envelope, _handler: &str, next: HandleNext<'_>) -> laravel::Result<()> {
+        crate::propagation::restore_context(&envelope.headers);
+
+        next.run().await
+    }
+}
+
 // those of the whole service, set by `with_interceptors`
 #[derive(Clone, Default)]
 pub struct StreamInterceptors {

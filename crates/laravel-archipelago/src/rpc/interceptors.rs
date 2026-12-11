@@ -81,6 +81,21 @@ impl RpcInterceptor for RetryGuard {
     }
 }
 
+// Carries the caller's context values to the called service, as a queued job keeps the values of the code that dispatched it.
+pub struct PropagateContext;
+
+impl RpcInterceptor for PropagateContext {
+    fn outgoing(&self, call: &mut Call) {
+        call.headers.extend(crate::propagation::context_headers());
+    }
+
+    async fn incoming(&self, call: &Call, next: Next<'_>) -> laravel::Result<Option<Value>> {
+        crate::propagation::restore_context(&call.headers);
+
+        next.run().await
+    }
+}
+
 // RpcInterceptor in a form a list can hold...
 #[doc(hidden)]
 pub trait AnyRpcInterceptor: Send + Sync {

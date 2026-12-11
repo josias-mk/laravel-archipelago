@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use futures_util::future::BoxFuture;
 use laravel::time::Timestamp;
 use uuid::Uuid;
@@ -34,7 +32,7 @@ pub(crate) async fn emit_on(stream: &str, name: &str, payload: serde_json::Value
         emitter: laravel::config().section::<Archipelago>().name.clone(),
         name: name.to_owned(),
         payload,
-        headers: BTreeMap::new(),
+        headers: crate::propagation::trace_headers(),
         emitted_at: emitted_now(),
         recipients,
         stream: stream.to_owned(),
@@ -69,7 +67,7 @@ pub(crate) fn envelope<E: Event>(event: &E, recipients: Vec<String>) -> laravel:
         emitter: laravel::config().section::<Archipelago>().name.clone(),
         name: E::NAME.to_owned(),
         payload: serde_json::to_value(event)?,
-        headers: BTreeMap::new(),
+        headers: crate::propagation::trace_headers(),
         emitted_at: emitted_now(),
         recipients,
         stream: E::STREAM.to_owned(),

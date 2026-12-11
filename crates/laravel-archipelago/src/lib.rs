@@ -1,6 +1,7 @@
 mod config;
 mod console;
 mod foundation;
+mod propagation;
 mod sync;
 pub mod rpc;
 #[cfg(feature = "database")]
@@ -19,6 +20,8 @@ pub mod __private {
     pub use inventory;
     pub use laravel::time::{ExactDuration, ToSpan};
     pub use serde_json;
+
+    pub use crate::propagation::continue_trace;
 
     // a lifetime as Redis' `PX` and `PEXPIRE` take it, by Laravel Rust's rule: at least one millisecond, since
     // Redis rejects zero, and at most half of a signed 64-bit time, so adding it to now never overflows
