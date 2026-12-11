@@ -11,7 +11,7 @@ pub async fn grants(message: Grants) -> laravel::Result<Option<Vec<String>>> {
         .pluck::<String>("p.name")
         .await?;
 
-    // deux rôles peuvent donner la même permission
+    // Two roles may grant the same permission.
     names.sort();
     names.dedup();
 

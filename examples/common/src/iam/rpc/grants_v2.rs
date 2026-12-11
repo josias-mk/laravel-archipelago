@@ -2,7 +2,7 @@ use laravel::validation::Validate;
 use laravel_archipelago::rpc::Message;
 use serde::{Deserialize, Serialize};
 
-// la version 1 rendait les permissions de tous les services
+// Version 1 returned permissions for every service.
 #[derive(Message, Serialize, Deserialize, Validate)]
 #[rpc(service = "iam", name = "grants", version = 2, answer = Vec<String>)]
 pub struct GrantsV2 {

@@ -48,7 +48,7 @@ pub async fn login(Valid(input): Valid<LoginRequest>) -> laravel::Result<Json<Lo
     let user = User::query().filter(User::email.eq(input.email.as_str())).first().await?;
 
     let Some(user) = user else {
-        // le même coût que pour une adresse connue : la réponse ne dit pas si l'adresse existe
+        // Keep the same cost for unknown addresses to avoid disclosing account existence.
         laravel::hash::make(&input.password).await?;
 
         return Err(laravel::abort_with(401, "Identifiants incorrects."));

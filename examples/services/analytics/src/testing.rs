@@ -13,7 +13,7 @@ pub fn configure() -> ApplicationBuilder {
             ("SERVICE_NAME", "analytics"),
             ("DATABASE_URL", "sqlite::memory:"),
             ("CACHE_STORE", "memory"),
-            ("IAM_HOST", "http://127.0.0.1:8001"),
+            ("IAM_HOST", "http://127.0.0.1:9001"),
             ("RPC_SECRET", "a-secret-for-tests"),
             ("RPC_CACHE_DRIVER", "memory"),
             ("GATEWAY_SECRET", "another-secret-for-tests"),

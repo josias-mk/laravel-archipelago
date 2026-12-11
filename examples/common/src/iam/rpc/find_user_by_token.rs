@@ -2,7 +2,7 @@ use laravel::validation::Validate;
 use laravel_archipelago::rpc::Message;
 use serde::{Deserialize, Serialize};
 
-// l'utilisateur à qui est le jeton ; rien quand le jeton est inconnu ou périmé
+// The token's user; no answer for an unknown or expired token.
 #[derive(Message, Serialize, Deserialize, Validate)]
 #[rpc(service = "iam", answer = i64)]
 pub struct FindUserByToken {

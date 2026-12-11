@@ -11,7 +11,7 @@ pub async fn register_user(request: &RegisterRequest) -> laravel::Result<User> {
     let name = request.name.as_str();
     let email = request.email.as_str();
     let password = request.password.as_str();
-    // posée par set_locale à l'arrivée de la demande
+    // Set by set_locale when the request arrives.
     let locale = context::get::<String>("locale").unwrap_or_else(|| "en".to_owned());
     let locale = locale.as_str();
 

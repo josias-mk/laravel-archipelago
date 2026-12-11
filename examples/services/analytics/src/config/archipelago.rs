@@ -4,10 +4,10 @@ use laravel_archipelago::Archipelago;
 use laravel_archipelago_rpc_http::RpcHttp;
 
 pub fn archipelago(config: &mut Config, env: &Env) {
-    // l'adresse des services qu'analytics appelle : elle appartient au pilote HTTP
+    // The HTTP driver configures the addresses analytics calls.
     config
         .section_mut::<RpcHttp>()
         .service("iam", env.require::<String>("IAM_HOST"));
-    // l'utilisateur d'une demande est lu dans cette copie
+    // The authenticated request user is read from this copy.
     config.section_mut::<Archipelago>().keep::<UserShadow>();
 }

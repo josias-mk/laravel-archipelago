@@ -4,6 +4,6 @@ import: github.com/acme/gatewayauth
 summary: Asks iam who owns the client's token, then sends the service the X-Identity it trusts.
 
 testData:
-  rpc: http://127.0.0.1:8001
+  rpc: http://127.0.0.1:9001
   rpcSecret: a-secret
   gatewaySecret: another-secret

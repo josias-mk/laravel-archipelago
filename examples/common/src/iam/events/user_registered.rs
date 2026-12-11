@@ -8,7 +8,7 @@ pub struct UserRegistered {
     pub user_id: i64,
 }
 
-// la version 1 appelait ce champ `id`
+// Version 1 named this field `id`.
 fn upcast(from: u32, mut value: Value) -> Value {
     if from == 1
         && let Some(fields) = value.as_object_mut()

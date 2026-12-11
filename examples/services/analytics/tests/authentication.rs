@@ -1,11 +1,9 @@
 use common::foundation::auth;
 use common::foundation::config::Gateway;
-use common::iam::events::UserRegistered;
 use common::iam::rpc::Grants;
 use common::iam::shadows::UserShadow;
-use common::notifications::events::MailSent;
 use laravel::testing::prelude::*;
-use laravel_archipelago::testing::{rpc, shadows, streams};
+use laravel_archipelago::testing::{rpc, shadows};
 use serde_json::{Value, json};
 
 fn identity(app: &Application, id: i64) -> laravel::Result<String> {
@@ -15,7 +13,7 @@ fn identity(app: &Application, id: i64) -> laravel::Result<String> {
     auth::sign(id, expires_at, secret)
 }
 
-// iam : Ada (42) est analyste, Bob (7) n'a aucun rôle
+// iam: Ada (42) is an analyst; Bob (7) has no role.
 fn grants(message: &Grants) -> Option<Vec<String>> {
     Some(match message.user_id {
         42 => vec!["analytics.signups.read".to_owned()],
@@ -23,11 +21,12 @@ fn grants(message: &Grants) -> Option<Vec<String>> {
     })
 }
 
-// iam annonce Ada et Bob : le paquet les écrit dans la copie, comme en production
+// iam announces Ada and Bob; the package updates their local copies.
 async fn announced_users() -> laravel::Result<()> {
     for (id, name, email, locale) in [(42, "Ada", "ada@example.com", "fr"), (7, "Bob", "bob@example.com", "en")] {
         let user: UserShadow = serde_json::from_value(json!({
             "id": id, "name": name, "email": email, "locale": locale, "updated_at": laravel::now().timestamp(),
+            "created_at": laravel::now().timestamp(),
         }))?;
         shadows::announce(user).await?;
     }
@@ -65,14 +64,12 @@ async fn without_identity_iam_is_not_asked(app: Application) {
 
 #[laravel::test]
 async fn the_metrics_read_what_compute_wrote(app: Application) -> laravel::Result<()> {
+    app.freeze_time();
     announced_users().await?;
     let calls = rpc::fake().await;
     calls.answer::<Grants>(grants);
-    streams::receive(&streams::envelope(&UserRegistered { user_id: 42 })?).await?;
-    streams::receive(&streams::envelope(&UserRegistered { user_id: 7 })?).await?;
-    streams::receive(&streams::envelope(&MailSent { notification_id: 1, user_id: 42, kind: "welcome".to_owned() })?).await?;
 
-    // sans analytics:compute, rien n'est lu
+    // No results exist before analytics:compute runs.
     let before: Value = app
         .get("/api/v1/metrics")
         .header("x-identity", identity(&app, 42)?)
@@ -81,7 +78,7 @@ async fn the_metrics_read_what_compute_wrote(app: Application) -> laravel::Resul
         .json();
     assert_eq!(before["hours"].as_array().map(Vec::len), Some(0));
 
-    // un jour calculé deux fois finit pareil
+    // Recomputing the same day produces the same results.
     app.command("analytics:compute").await.assert_successful();
     app.command("analytics:compute").await.assert_successful();
 
@@ -92,12 +89,12 @@ async fn the_metrics_read_what_compute_wrote(app: Application) -> laravel::Resul
         .assert_ok()
         .json();
 
-    // les trois lignes viennent d'être écrites : elles tombent dans la même heure
+    // Both users were created in the same frozen hour.
     let hours = body["hours"].as_array().expect("hours");
     assert_eq!(hours.len(), 1);
     assert_eq!(
-        (hours[0]["signups"].as_i64(), hours[0]["mails"].as_i64(), hours[0]["users_total"].as_i64()),
-        (Some(2), Some(1), Some(2))
+        (hours[0]["signups"].as_i64(), hours[0]["users_total"].as_i64()),
+        (Some(2), Some(2))
     );
 
     Ok(())

@@ -12,7 +12,7 @@ pub struct User {
     pub id: i64,
     pub name: String,
     pub email: String,
-    // la langue notée à l'inscription
+    // Locale recorded at registration.
     pub locale: String,
     pub email_verified_at: Option<Timestamp>,
     #[serde(skip)]

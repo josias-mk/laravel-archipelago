@@ -4,7 +4,7 @@ use hmac::{Hmac, Mac};
 use serde_json::{Value, json};
 use sha2::Sha256;
 
-// X-Identity vaut {contenu}.{signature} : le contenu est un JSON en base64url avec `sub` et `exp`
+// X-Identity is {payload}.{signature}; payload is base64url JSON containing sub and exp.
 
 pub fn sign(id: i64, expires_at: i64, secret: &str) -> laravel::Result<String> {
     let payload = URL_SAFE_NO_PAD.encode(json!({ "sub": id, "exp": expires_at }).to_string());
@@ -16,7 +16,7 @@ pub fn sign(id: i64, expires_at: i64, secret: &str) -> laravel::Result<String> {
 pub fn user_id(header: &str, secret: &str, now: i64) -> Option<i64> {
     let (payload, signature) = header.split_once('.')?;
 
-    // comparaison en temps constant
+    // Compare signatures in constant time.
     mac(secret, payload)
         .ok()?
         .verify_slice(&hex::decode(signature).ok()?)

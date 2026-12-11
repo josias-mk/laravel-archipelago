@@ -3,7 +3,7 @@ use laravel::http::{Next, Request, Response, middleware};
 
 #[middleware]
 pub async fn set_locale(request: Request, next: Next) -> laravel::Result<Response> {
-    // « fr-FR,fr;q=0.9,en;q=0.8 » donne « fr »
+    // "fr-FR,fr;q=0.9,en;q=0.8" resolves to "fr".
     let locale = request
         .header("accept-language")
         .and_then(|header| header.split([',', ';', '-']).next())

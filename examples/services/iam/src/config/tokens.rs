@@ -3,7 +3,7 @@ use laravel::time::ExactDuration;
 
 #[derive(Debug, Clone, Section)]
 pub struct Tokens {
-    // la durée de vie d'un jeton
+    // Token lifetime.
     #[env("IAM_TOKEN_TIME", seconds, default = 2_592_000)]
     pub time: ExactDuration,
 }

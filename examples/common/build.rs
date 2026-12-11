@@ -1,4 +1,4 @@
-// recompile quand la migration d'une copie change
+// Rebuild when a shadow migration changes.
 fn main() {
     println!("cargo::rerun-if-changed=src/iam/database");
 }

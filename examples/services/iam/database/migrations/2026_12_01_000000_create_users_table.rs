@@ -6,7 +6,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.id();
             table.string("name");
             table.string("email").unique();
-            // la langue notée à l'inscription
+            // Locale recorded at registration.
             table.string("locale").default("en");
             table.timestamp("email_verified_at").nullable();
             table.string("password");

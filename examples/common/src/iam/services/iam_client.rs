@@ -8,7 +8,7 @@ pub struct IamClient;
 impl IamClient {
     pub async fn grants(user_id: i64) -> laravel::Result<Vec<String>> {
         let grants = rpc::send(Grants { user_id })
-            // une semaine : iam oublie la réponse dès que les rôles de l'utilisateur changent
+            // Cache for one week; iam invalidates the answer when the user's roles change.
             .remember(Self::grants_key(user_id), 7.days())
             .await?;
 
@@ -19,7 +19,7 @@ impl IamClient {
         rpc::forget(&Self::grants_key(user_id)).await
     }
 
-    // une clé par utilisateur, qui garde toute sa liste
+    // One key per user stores the complete permission list.
     fn grants_key(user_id: i64) -> String {
         format!("iam:grants:{user_id}")
     }

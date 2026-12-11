@@ -3,6 +3,6 @@ use laravel::config::{Config, Env};
 use laravel_archipelago::Archipelago;
 
 pub fn archipelago(config: &mut Config, _env: &Env) {
-    // notifications garde la copie des utilisateurs d'iam
+    // notifications keeps a copy of iam's users.
     config.section_mut::<Archipelago>().keep::<UserShadow>();
 }

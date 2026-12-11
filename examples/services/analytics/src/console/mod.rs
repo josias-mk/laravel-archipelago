@@ -3,7 +3,7 @@ use laravel::schedule::{self, Schedule};
 
 use crate::actions::compute_datasets;
 
-/// Rebuild the hourly datasets of yesterday and today from the journals.
+/// Recompute statistics from the user copy.
 #[command("analytics:compute")]
 pub async fn analytics_compute(console: &mut Console) -> laravel::Result<u8> {
     let buckets = compute_datasets().await?;

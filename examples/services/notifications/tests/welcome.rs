@@ -10,12 +10,13 @@ use serde_json::json;
 
 #[laravel::test]
 async fn a_registration_is_welcomed_once(_app: Application) -> laravel::Result<()> {
-    // iam annonce Ada avant son inscription : sa copie existe quand l'événement arrive
+    // iam announces Ada's copy before UserRegistered arrives.
     let ada: UserShadow = serde_json::from_value(json!({
         "id": 42,
         "name": "Ada",
         "email": "ada@example.com",
         "locale": "fr",
+        "created_at": laravel::now().timestamp(),
         "updated_at": laravel::now().timestamp(),
     }))?;
     shadows::announce(ada).await?;

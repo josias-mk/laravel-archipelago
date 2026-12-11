@@ -12,11 +12,12 @@ pub struct UserShadow {
     pub email: String,
     pub locale: String,
     pub email_verified_at: Option<Timestamp>,
-    // la date de la source : une annonce plus ancienne que la ligne gardée est ignorée
+    pub created_at: Timestamp,
+    // Source timestamp: ignore announcements older than the stored row.
     pub updated_at: Timestamp,
 }
 
-// l'utilisateur d'une demande : il s'est identifié chez iam, il n'a ici ni mot de passe ni jeton
+// The request user authenticates through iam; this copy has no password or token.
 impl Authenticatable for UserShadow {
     type Id = i64;
 

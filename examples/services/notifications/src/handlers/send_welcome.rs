@@ -8,12 +8,12 @@ use laravel_archipelago::stream::{Event, stream_handler};
 use crate::mail::Welcome;
 use crate::models::Notification;
 
-// sa table accepte une seconde ligne pour Ada : une seconde livraison est écartée
+// The table allows another row for Ada; handle_once filters repeated deliveries.
 #[stream_handler(handle_once)]
 pub async fn send_welcome(event: UserRegistered) -> laravel::Result<()> {
     let user = UserShadow::find_or_fail(event.user_id).await?;
 
-    // la ligne, le mail en file et l'annonce partent ensemble, ou rien ne part
+    // The row, queued mail and event commit together.
     db::transaction(async |_tx| {
         let notification = create!(Notification {
             user_id: user.id,
@@ -21,7 +21,7 @@ pub async fn send_welcome(event: UserRegistered) -> laravel::Result<()> {
         })
         .await?;
 
-        // en file : le mail n'est envoyé que si la transaction est validée
+        // The queued mail is released only after the transaction commits.
         mail::to(&user.email)
             .queue(Welcome { name: user.name.clone(), locale: user.locale.clone() })
             .await?;
