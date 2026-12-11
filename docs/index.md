@@ -12,6 +12,9 @@ hero:
     - theme: alt
       text: Voir l'exemple complet
       link: /fr/understand/example
+    - theme: alt
+      text: Read in English
+      link: /en/
 
 features:
   - title: Des appels sur contrats
