@@ -3,7 +3,7 @@ members = ["crates/*", "macros/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -13,8 +13,8 @@ keywords = ["laravel", "microservices", "events", "rpc", "outbox"]
 categories = ["web-programming", "network-programming"]
 
 [workspace.dependencies]
-laravel-archipelago = { path = "crates/laravel-archipelago", version = "=0.2.1" }
-laravel-archipelago-macros = { path = "macros/laravel-archipelago-macros", version = "=0.2.1" }
+laravel-archipelago = { path = "crates/laravel-archipelago", version = "=0.3.0" }
+laravel-archipelago-macros = { path = "macros/laravel-archipelago-macros", version = "=0.3.0" }
 
 laravel-rust = { version = "0.1.5", default-features = false }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }

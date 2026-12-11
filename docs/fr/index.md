@@ -37,10 +37,10 @@ calcule les statistiques d'inscriptions depuis sa copie des utilisateurs.
 
 ```toml
 # services/iam/Cargo.toml, under [dependencies]
-laravel-archipelago = { version = "0.2", features = ["database"] }
-laravel-archipelago-rpc-http = "0.2"
-laravel-archipelago-stream-transport-redis = "0.2"
-laravel-archipelago-stream-publisher-outbox = "0.2"
+laravel-archipelago = { version = "0.3", features = ["database"] }
+laravel-archipelago-rpc-http = "0.3"
+laravel-archipelago-stream-transport-redis = "0.3"
+laravel-archipelago-stream-publisher-outbox = "0.3"
 common = { path = "../../common" }
 ```
 

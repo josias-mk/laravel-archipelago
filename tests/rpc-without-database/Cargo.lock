@@ -1573,7 +1573,7 @@ dependencies = [
 
 [[package]]
 name = "laravel-archipelago"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "futures-util",
  "inventory",
@@ -1592,7 +1592,7 @@ dependencies = [
 
 [[package]]
 name = "laravel-archipelago-macros"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1601,7 +1601,7 @@ dependencies = [
 
 [[package]]
 name = "laravel-archipelago-rpc-http"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "hex",
  "hmac 0.12.1",
